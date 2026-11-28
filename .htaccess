@@ -1,0 +1,35 @@
+# ============================================================================
+# Valheim WMS - Apache Konfiguration (.htaccess)
+# ============================================================================
+
+Options -Indexes
+DirectoryIndex index.php
+
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+</IfModule>
+
+<IfModule mod_authz_core.c>
+    # Sensible Dotfiles sowie SQL-, Log-, Konfigurations- und Backup-Dateien sperren
+    <FilesMatch "(^\.|\.(sql|bak|log|ini|env)$)">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Direkten Webzugriff auf interne Verzeichnisse blockieren (403 Forbidden, case-insensitive fuer Windows)
+    RewriteRule ^(?:config|database|src|templates|logs|backups)(?:/|$) - [F,L,NC]
+
+    # Versteckte Dateien und Ordner (z. B. .git, .gitignore, .env) blockieren
+    RewriteRule (^|/)\. - [F,L]
+
+    # Bestehende Dateien (z. B. assets/css/style.css) und Verzeichnisse direkt ausliefern
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # Alle uebrigen Anwendungsrouten an den Front-Controller weiterleiten
+    RewriteRule ^ index.php [QSA,L]
+</IfModule>

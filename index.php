@@ -1,0 +1,149 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Front-Controller für Valheim WMS.
+ *
+ * Initialisiert Konfiguration, Security-/CSP-Header, Autoloading, Core-Dienste
+ * und verteilt eingehende HTTP-Anfragen über den Router.
+ */
+
+use ValheimWms\Controller\DashboardController;
+use ValheimWms\Core\Autoloader;
+use ValheimWms\Core\Database;
+use ValheimWms\Core\Router;
+use ValheimWms\Core\View;
+
+// 1. Konfiguration & Laufzeit-Einstellungen laden
+/** @var array{
+ *     app: array{name: string, version: string, timezone: string, debug: bool, base_url: ?string},
+ *     db: array{host: string, port: int, database: string, username: string, password: string, charset: string}
+ * } $config
+ */
+$config = require __DIR__ . '/config/config.php';
+
+$debug = (bool) $config['app']['debug'];
+date_default_timezone_set((string) $config['app']['timezone']);
+error_reporting(E_ALL);
+ini_set('display_errors', $debug ? '1' : '0');
+
+// 2. Strikte Security- und Content-Security-Policy-Header setzen
+header(
+    "Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'; "
+    . "img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; "
+    . "form-action 'self'; frame-ancestors 'none'"
+);
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: same-origin');
+
+// 3. PSR-4-Autoloader initialisieren
+require_once __DIR__ . '/src/Core/Autoloader.php';
+
+(new Autoloader())
+    ->addNamespace('ValheimWms', __DIR__ . '/src')
+    ->register();
+
+// 4. Core-Komponenten instanziieren
+$baseUrl = View::detectBaseUrl($config['app']['base_url']);
+
+$view = new View(
+    __DIR__ . '/templates',
+    $baseUrl,
+    (string) $config['app']['name'],
+    (string) $config['app']['version']
+);
+
+$db = new Database($config['db']);
+$router = new Router($baseUrl);
+
+// 5. Fehler-Handler für 404 & 405 registrieren
+$router->setNotFoundHandler(static function (string $path) use ($view): void {
+    $errorHtml = '<article class="card error-box" role="alert">'
+        . '<div class="card-header">'
+        . '<h1 class="card-title">Seite nicht gefunden</h1>'
+        . '<span class="badge badge--warning">HTTP 404</span>'
+        . '</div>'
+        . '<p>Die angeforderte Route <code class="code-inline">' . $view->e($path) . '</code> existiert nicht.</p>'
+        . '<div class="form-actions">'
+        . '<a class="btn btn--primary" href="' . $view->e($view->url('/')) . '">Zurück zum Dashboard</a>'
+        . '</div>'
+        . '</article>';
+
+    $view->renderResponse('layout', [
+        'pageTitle' => '404 – Nicht gefunden',
+        'content'   => $errorHtml,
+    ], 404, null);
+});
+
+$router->setMethodNotAllowedHandler(static function (string $path, array $allowedMethods) use ($view): void {
+    $allowedList = implode(', ', $allowedMethods);
+    $errorHtml = '<article class="card error-box" role="alert">'
+        . '<div class="card-header">'
+        . '<h1 class="card-title">Methode nicht erlaubt</h1>'
+        . '<span class="badge badge--warning">HTTP 405</span>'
+        . '</div>'
+        . '<p>Die Route <code class="code-inline">' . $view->e($path) . '</code> akzeptiert nur: '
+        . '<code class="code-inline">' . $view->e($allowedList) . '</code>.</p>'
+        . '<div class="form-actions">'
+        . '<a class="btn btn--primary" href="' . $view->e($view->url('/')) . '">Zurück zum Dashboard</a>'
+        . '</div>'
+        . '</article>';
+
+    $view->renderResponse('layout', [
+        'pageTitle' => '405 – Methode nicht erlaubt',
+        'content'   => $errorHtml,
+    ], 405, null);
+});
+
+// 6. Controller & Routen registrieren
+$dashboardController = new DashboardController($db, $view, $debug);
+
+$router->get('/', static function () use ($dashboardController): void {
+    $dashboardController->index();
+});
+
+// 7. Anfrage ausführen
+try {
+    $router->dispatch(
+        (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'),
+        (string) ($_SERVER['REQUEST_URI'] ?? '/'),
+        static function (string $resolvedPath) use ($view): void {
+            $view->setCurrentRoute($resolvedPath);
+        }
+    );
+} catch (Throwable $e) {
+    $detailBlock = '';
+    if ($debug) {
+        $detailBlock = '<p class="text-muted">'
+            . '<code class="code-inline">' . $view->e($e::class) . '</code>: '
+            . $view->e($e->getMessage()) . ' ('
+            . $view->e($e->getFile()) . ':' . $view->e($e->getLine()) . ')</p>';
+    }
+
+    try {
+        $errorHtml = '<article class="card error-box" role="alert">'
+            . '<div class="card-header">'
+            . '<h1 class="card-title">Interner Serverfehler</h1>'
+            . '<span class="badge badge--error">HTTP 500</span>'
+            . '</div>'
+            . '<p>Bei der Verarbeitung der Anfrage ist ein unerwarteter Fehler aufgetreten.</p>'
+            . $detailBlock
+            . '<div class="form-actions">'
+            . '<a class="btn btn--primary" href="' . $view->e($view->url('/')) . '">Zurück zum Dashboard</a>'
+            . '</div>'
+            . '</article>';
+
+        $view->renderResponse('layout', [
+            'pageTitle' => '500 – Serverfehler',
+            'content'   => $errorHtml,
+        ], 500, null);
+    } catch (Throwable) {
+        http_response_code(500);
+        header('Content-Type: text/plain; charset=UTF-8');
+        echo $debug
+            ? '500 Internal Server Error: ' . $e->getMessage()
+            : '500 Internal Server Error';
+    }
+}

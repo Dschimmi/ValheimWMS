@@ -1,0 +1,34 @@
+# ============================================================================
+# Valheim WMS - Git Ignore Regeln
+# ============================================================================
+
+# Lokale Konfiguration & Zugangsdaten (niemals committen)
+/config/local.php
+.env
+.env.*
+
+# Logs, Backups & temporaere Dateien
+/logs/
+/backups/
+*.log
+*.bak
+*.tmp
+
+# Xdebug Profiling & Trace Dateien
+cachegrind.out.*
+trace.*.xt
+xdebug*.log
+
+# Composer Dependencies (falls spaeter z.B. fuer Tests genutzt)
+/vendor/
+
+# IDE- & Editor-Dateien
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Betriebssystem-Dateien
+Thumbs.db
+Desktop.ini
+.DS_Store
