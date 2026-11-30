@@ -1,0 +1,405 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ValheimWms\Controller;
+
+use ValheimWms\Core\Session;
+use ValheimWms\Core\View;
+use ValheimWms\Model\Item;
+use ValheimWms\Model\ItemCategory;
+use ValheimWms\Repository\ItemRepository;
+use ValheimWms\Service\SmartSearchService;
+
+/**
+ * Controller für den Item-Katalog (`/items`).
+ */
+final class ItemController
+{
+    public function __construct(
+        private readonly ItemRepository $itemRepository,
+        private readonly SmartSearchService $smartSearch,
+        private readonly Session $session,
+        private readonly View $view
+    ) {
+    }
+
+    /**
+     * Zeigt den kompakten Item-Katalog mit intelligenter Suche, Kategorie-Filter & Fundorten.
+     *
+     * GET /items
+     */
+    public function index(): void
+    {
+        $query = trim((string) ($_GET['q'] ?? ''));
+        $categoryRaw = isset($_GET['category']) && is_string($_GET['category'])
+            ? trim($_GET['category'])
+            : '';
+        $categoryFilter = $categoryRaw !== '' ? ItemCategory::tryFromInput($categoryRaw) : null;
+        $showInactive = ((string) ($_GET['inactive'] ?? '0')) === '1';
+
+        $items = $this->itemRepository->findAll($showInactive, $categoryFilter, true);
+        $rankedItems = $this->smartSearch->rank(
+            $items,
+            $query,
+            static fn (Item $item): string => $item->name,
+            static fn (Item $item): array => $item->searchableSecondaryTexts()
+        );
+
+        $this->view->renderResponse('items/index', [
+            'pageTitle'       => 'Items',
+            'flash'           => $this->session->consumeFlash(),
+            'csrfToken'       => $this->session->getCsrfToken(),
+            'items'           => $rankedItems,
+            'categoryOptions' => ItemCategory::options(),
+            'filters'         => [
+                'q'        => $query,
+                'category' => $categoryFilter?->value ?? '',
+                'inactive' => $showInactive,
+            ],
+        ]);
+    }
+
+    /**
+     * Zeigt das Formular zum Anlegen eines neuen Items.
+     *
+     * GET /items/create
+     */
+    public function create(): void
+    {
+        $this->renderForm(
+            isEdit: false,
+            item: null,
+            formData: [
+                'name'       => '',
+                'category'   => ItemCategory::ROHSTOFF->value,
+                'stack_size' => '',
+                'notes'      => '',
+            ],
+            errors: [],
+            statusCode: 200
+        );
+    }
+
+    /**
+     * Validiert und speichert ein neues Item.
+     *
+     * POST /items/create
+     */
+    public function store(): void
+    {
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->session->setFlash('error', 'Ungültiges Sicherheitstoken (CSRF). Bitte Formular erneut absenden.');
+            $this->redirect('/items/create');
+            return;
+        }
+
+        $validation = $this->validateFormInput($_POST, null);
+        if ($validation['errors'] !== [] || $validation['validated'] === null) {
+            $this->renderForm(
+                isEdit: false,
+                item: null,
+                formData: $validation['formData'],
+                errors: $validation['errors'],
+                statusCode: 422
+            );
+            return;
+        }
+
+        $data = $validation['validated'];
+        $this->itemRepository->create(
+            name: $data['name'],
+            category: $data['category'],
+            stackSize: $data['stackSize'],
+            notes: $data['notes']
+        );
+
+        $this->session->setFlash(
+            'success',
+            sprintf(
+                'Item "%s" (%s, Stackgröße %d) wurde angelegt.',
+                $data['name'],
+                $data['category']->label(),
+                $data['stackSize']
+            )
+        );
+        $this->redirect('/items');
+    }
+
+    /**
+     * Zeigt das Bearbeitungsformular für ein bestehendes Item.
+     *
+     * GET /items/{id}/edit
+     *
+     * @param array<string, string> $params
+     */
+    public function edit(array $params): void
+    {
+        $id = $this->parsePositiveId($params['id'] ?? '');
+        $item = $id !== null ? $this->itemRepository->findById($id, false) : null;
+
+        if ($item === null) {
+            $this->session->setFlash('error', 'Das angeforderte Item wurde nicht gefunden.');
+            $this->redirect('/items');
+            return;
+        }
+
+        $this->renderForm(
+            isEdit: true,
+            item: $item,
+            formData: [
+                'name'       => $item->name,
+                'category'   => $item->category->value,
+                'stack_size' => (string) $item->stackSize,
+                'notes'      => $item->notes ?? '',
+            ],
+            errors: [],
+            statusCode: 200
+        );
+    }
+
+    /**
+     * Validiert und speichert Änderungen an einem bestehenden Item.
+     *
+     * POST /items/{id}/edit
+     *
+     * @param array<string, string> $params
+     */
+    public function update(array $params): void
+    {
+        $id = $this->parsePositiveId($params['id'] ?? '');
+        $item = $id !== null ? $this->itemRepository->findById($id, false) : null;
+
+        if ($item === null) {
+            $this->session->setFlash('error', 'Das angeforderte Item wurde nicht gefunden.');
+            $this->redirect('/items');
+            return;
+        }
+
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->session->setFlash('error', 'Ungültiges Sicherheitstoken (CSRF). Bitte Formular erneut absenden.');
+            $this->redirect('/items/' . $item->id . '/edit');
+            return;
+        }
+
+        $validation = $this->validateFormInput($_POST, $item->id);
+        if ($validation['errors'] !== [] || $validation['validated'] === null) {
+            $this->renderForm(
+                isEdit: true,
+                item: $item,
+                formData: $validation['formData'],
+                errors: $validation['errors'],
+                statusCode: 422
+            );
+            return;
+        }
+
+        $data = $validation['validated'];
+        $this->itemRepository->update(
+            id: $item->id,
+            name: $data['name'],
+            category: $data['category'],
+            stackSize: $data['stackSize'],
+            notes: $data['notes']
+        );
+
+        $this->session->setFlash(
+            'success',
+            sprintf('Item "%s" wurde aktualisiert.', $data['name'])
+        );
+        $this->redirect('/items');
+    }
+
+    /**
+     * Aktiviert oder deaktiviert ein Item (Soft-Toggle ohne Hard-Delete).
+     *
+     * POST /items/{id}/toggle
+     *
+     * @param array<string, string> $params
+     */
+    public function toggleActive(array $params): void
+    {
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->session->setFlash('error', 'Ungültiges Sicherheitstoken (CSRF).');
+            $this->redirect('/items');
+            return;
+        }
+
+        $id = $this->parsePositiveId($params['id'] ?? '');
+        $item = $id !== null ? $this->itemRepository->findById($id, false) : null;
+
+        if ($item === null) {
+            $this->session->setFlash('error', 'Das angeforderte Item wurde nicht gefunden.');
+            $this->redirect('/items');
+            return;
+        }
+
+        $targetState = !$item->isActive;
+        if (!$targetState && $this->itemRepository->hasPositiveStock($item->id)) {
+            $this->session->setFlash(
+                'error',
+                sprintf(
+                    'Item "%s" hat noch %s Stück Lagerbestand und kann erst deaktiviert werden, wenn der Bestand 0 ist.',
+                    $item->name,
+                    number_format($item->totalQty, 0, ',', '.')
+                )
+            );
+            $this->redirect('/items');
+            return;
+        }
+
+        $this->itemRepository->setActive($item->id, $targetState);
+        $this->session->setFlash(
+            'success',
+            sprintf(
+                'Item "%s" wurde %s.',
+                $item->name,
+                $targetState ? 'reaktiviert' : 'deaktiviert'
+            )
+        );
+        $this->redirect('/items');
+    }
+
+    /**
+     * Validiert die POST-Eingaben gemeinsam für Anlegen und Bearbeiten.
+     *
+     * @param array<string, mixed> $post
+     * @return array{
+     *     formData: array{
+     *         name: string,
+     *         category: string,
+     *         stack_size: string,
+     *         notes: string
+     *     },
+     *     errors: array<string, string>,
+     *     validated: array{
+     *         name: string,
+     *         category: ItemCategory,
+     *         stackSize: int,
+     *         notes: ?string
+     *     }|null
+     * }
+     */
+    private function validateFormInput(array $post, ?int $excludeId): array
+    {
+        $formData = [
+            'name'       => trim((string) ($post['name'] ?? '')),
+            'category'   => trim((string) ($post['category'] ?? ItemCategory::ROHSTOFF->value)),
+            'stack_size' => trim((string) ($post['stack_size'] ?? '')),
+            'notes'      => trim((string) ($post['notes'] ?? '')),
+        ];
+
+        $errors = [];
+
+        if ($formData['name'] === '') {
+            $errors['name'] = 'Bitte gib einen Item-Namen an (z. B. "Grauzwergen-Augen" oder "Holz").';
+        } elseif (mb_strlen($formData['name'], 'UTF-8') > 120) {
+            $errors['name'] = 'Der Item-Name darf maximal 120 Zeichen lang sein.';
+        } elseif ($this->itemRepository->nameExists($formData['name'], $excludeId)) {
+            $errors['name'] = sprintf('Ein Item mit dem Namen "%s" existiert bereits.', $formData['name']);
+        }
+
+        $category = ItemCategory::tryFromInput($formData['category']);
+        if ($category === null) {
+            $errors['category'] = 'Bitte wähle eine gültige Kategorie aus.';
+        }
+
+        $stackSize = null;
+        if ($formData['stack_size'] === '') {
+            if ($category !== null) {
+                $stackSize = $category->defaultStackSize();
+            }
+        } elseif (!ctype_digit($formData['stack_size'])) {
+            $errors['stack_size'] = 'Die Stackgröße muss eine ganze Zahl sein (oder leer für Kategorie-Standard).';
+        } else {
+            $parsedStack = (int) $formData['stack_size'];
+            if ($parsedStack < 1 || $parsedStack > 65535) {
+                $errors['stack_size'] = 'Die Stackgröße muss zwischen 1 und 65.535 liegen.';
+            } else {
+                $stackSize = $parsedStack;
+            }
+        }
+
+        if ($formData['notes'] !== '' && mb_strlen($formData['notes'], 'UTF-8') > 255) {
+            $errors['notes'] = 'Die Notiz darf maximal 255 Zeichen lang sein.';
+        }
+
+        if ($errors !== [] || $category === null || $stackSize === null) {
+            return [
+                'formData'  => $formData,
+                'errors'    => $errors,
+                'validated' => null,
+            ];
+        }
+
+        return [
+            'formData'  => $formData,
+            'errors'    => [],
+            'validated' => [
+                'name'      => $formData['name'],
+                'category'  => $category,
+                'stackSize' => $stackSize,
+                'notes'     => $formData['notes'] !== '' ? $formData['notes'] : null,
+            ],
+        ];
+    }
+
+    /**
+     * Rendert das gemeinsame Item-Formular für Anlegen und Bearbeiten.
+     *
+     * @param array{
+     *     name: string,
+     *     category: string,
+     *     stack_size: string,
+     *     notes: string
+     * } $formData
+     * @param array<string, string> $errors
+     */
+    private function renderForm(
+        bool $isEdit,
+        ?Item $item,
+        array $formData,
+        array $errors,
+        int $statusCode
+    ): void {
+        $this->view->renderResponse('items/form', [
+            'pageTitle'       => $isEdit ? 'Item bearbeiten' : 'Neues Item',
+            'flash'           => $this->session->consumeFlash(),
+            'csrfToken'       => $this->session->getCsrfToken(),
+            'isEdit'          => $isEdit,
+            'item'            => $item,
+            'formData'        => $formData,
+            'errors'          => $errors,
+            'categoryOptions' => ItemCategory::options(),
+        ], $statusCode);
+    }
+
+    private function parsePositiveId(string $raw): ?int
+    {
+        if ($raw === '' || !ctype_digit($raw)) {
+            return null;
+        }
+
+        $id = (int) $raw;
+
+        return $id > 0 ? $id : null;
+    }
+
+    private function redirect(string $path): void
+    {
+        http_response_code(303);
+        header('Location: ' . $this->view->url($path));
+    }
+}

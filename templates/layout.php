@@ -20,8 +20,8 @@ $fullTitle = (isset($pageTitle) && $pageTitle !== '')
 /** @var list<array{label: string, path: string, enabled: bool, milestone: string}> $navItems */
 $navItems = [
     ['label' => 'Dashboard', 'path' => '/',          'enabled' => true,  'milestone' => 'v0.1.0'],
-    ['label' => 'Kisten',    'path' => '/chests',    'enabled' => false, 'milestone' => 'v0.2.0'],
-    ['label' => 'Items',     'path' => '/items',     'enabled' => false, 'milestone' => 'v0.2.0'],
+    ['label' => 'Kisten',    'path' => '/chests',    'enabled' => true, 'milestone' => 'v0.2.0'],
+    ['label' => 'Items',     'path' => '/items',     'enabled' => true, 'milestone' => 'v0.2.0'],
     ['label' => 'Buchungen', 'path' => '/bookings',  'enabled' => false, 'milestone' => 'v0.3.0'],
     ['label' => 'Inventur',  'path' => '/inventory', 'enabled' => false, 'milestone' => 'v0.3.0'],
     ['label' => 'Rezepte',   'path' => '/recipes',   'enabled' => false, 'milestone' => 'v0.4.0'],
@@ -34,6 +34,7 @@ $navItems = [
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= $view->e($fullTitle) ?></title>
     <link rel="stylesheet" href="<?= $view->e($view->asset('css/style.css')) ?>">
+    <script src="<?= $view->e($view->asset('js/smart-search.js')) ?>" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Zum Hauptinhalt springen</a>
@@ -71,6 +72,47 @@ $navItems = [
                     <?php endforeach; ?>
                 </ul>
             </nav>
+            <form
+                class="header-search"
+                role="search"
+                method="get"
+                action="<?= $view->e($view->url('/items')) ?>"
+                aria-label="Globale Schnellsuche"
+            >
+                <label class="sr-only" for="global-smart-search">
+                    Item oder Lagerplatz schnell suchen
+                </label>
+                <div
+                    class="smart-search"
+                    data-smart-search
+                    data-endpoint="<?= $view->e($view->url('/api/search/global')) ?>"
+                    data-mode="navigate"
+                    data-show-type="1"
+                    data-limit="10"
+                >
+                    <input
+                        id="global-smart-search"
+                        name="q"
+                        type="search"
+                        class="form-control"
+                        placeholder="Schnellsuche: Item oder Lagerplatz …"
+                        autocomplete="off"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded="false"
+                        aria-controls="global-smart-search-listbox"
+                        data-smart-search-input
+                    >
+                    <ul
+                        id="global-smart-search-listbox"
+                        class="smart-search__list"
+                        role="listbox"
+                        aria-label="Globale Suchvorschläge"
+                        hidden
+                        data-smart-search-list
+                    ></ul>
+                </div>
+            </form>
         </div>
     </header>
 

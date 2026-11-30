@@ -10,23 +10,25 @@ CREATE DATABASE IF NOT EXISTS `valheim_wms`
 USE `valheim_wms`;
 
 -- ----------------------------------------------------------------------------
--- 1. Lagerkisten (Konten)
+-- 1. Lagerkisten / Lagerplaetze (Konten)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `chests` (
     `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `code` VARCHAR(20) NOT NULL COMMENT 'Eindeutiges Kurzzeichen, z.B. KUE-01',
-    `name` VARCHAR(100) NOT NULL COMMENT 'Bezeichnung der Kiste',
+    `code` VARCHAR(20) DEFAULT NULL COMMENT 'Optionales Kurzzeichen, z.B. KUE-01',
+    `name` VARCHAR(100) NOT NULL COMMENT 'Frei waehlbarer Lagerplatzname, z.B. Holz oder 3-2-2',
     `location` VARCHAR(100) DEFAULT NULL COMMENT 'Standort / Raum / Sektor',
     `chest_type` ENUM('HOLZ', 'PERSOENLICH', 'VERSTAERKT', 'SCHWARZMETALL', 'SONSTIGE')
         NOT NULL DEFAULT 'HOLZ',
-    `slot_capacity` TINYINT UNSIGNED NOT NULL DEFAULT 10 COMMENT 'Anzahl Slots im Spiel',
+    `chest_count` SMALLINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Anzahl physischer Kisten an diesem Lagerplatz',
+    `slot_capacity` SMALLINT UNSIGNED NOT NULL DEFAULT 10 COMMENT 'Gesamt-Slotkapazitaet aller Kisten dieses Lagerplatzes',
     `notes` TEXT DEFAULT NULL,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_chests_name` (`name`),
     UNIQUE KEY `uq_chests_code` (`code`),
-    KEY `idx_chests_active_code` (`is_active`, `code`)
+    KEY `idx_chests_active_name` (`is_active`, `name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------

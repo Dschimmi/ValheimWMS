@@ -648,3 +648,261 @@ a.nav-link.is-active:hover {
         scroll-behavior: auto !important;
     }
 }
+
+/* ==========================================================================
+   v0.2.0: Header-Schnellsuche, Filterleiste, Smart-Search, kompakte Tabellen
+   ========================================================================== */
+
+/* Barrierefreiheit: nur für Screenreader sichtbare Labels */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* Globale Schnellsuche im Header */
+.header-search {
+    flex: 1 1 240px;
+    max-width: 340px;
+}
+
+.header-search .form-control {
+    padding: 0.42rem 0.7rem;
+    font-size: 0.88rem;
+}
+
+/* Filterleiste über kompakten Listen */
+.filter-bar {
+    padding: 1rem 1.25rem;
+}
+
+.filter-bar__grid {
+    display: grid;
+    grid-template-columns: minmax(240px, 2fr) minmax(180px, 1fr) auto;
+    gap: 1rem;
+    align-items: end;
+}
+
+.filter-bar__actions {
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+
+.checkbox-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+}
+
+/* Einheitliche Smart-Search-Combobox (ADR-0002) */
+.smart-search {
+    position: relative;
+    width: 100%;
+}
+
+.smart-search__list {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    z-index: 200;
+    margin: 0;
+    padding: 0.3rem;
+    list-style: none;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+    max-height: 340px;
+    overflow-y: auto;
+}
+
+.smart-search__list[hidden] {
+    display: none;
+}
+
+.smart-search__option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+.smart-search__option:hover,
+.smart-search__option.is-active {
+    background-color: var(--bg-surface-alt);
+}
+
+.smart-search__main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+}
+
+.smart-search__title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.smart-search__label {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.smart-search__mark {
+    background-color: rgba(224, 164, 75, 0.28);
+    color: var(--text-primary);
+    padding: 0 0.12rem;
+    border-radius: 3px;
+}
+
+.smart-search__type {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--accent);
+    background-color: rgba(224, 164, 75, 0.14);
+    border: 1px solid rgba(224, 164, 75, 0.35);
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+}
+
+.smart-search__sublabel {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.smart-search__meta {
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.smart-search__empty {
+    padding: 0.65rem 0.75rem;
+    font-size: 0.86rem;
+    color: var(--text-muted);
+    text-align: center;
+}
+
+/* Kompakte Tabellen & Zeilen-Aktionen */
+.data-table--compact th,
+.data-table--compact td {
+    padding: 0.5rem 0.65rem;
+    vertical-align: middle;
+}
+
+.data-table th.text-right,
+.data-table td.text-right,
+.text-right {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.text-nowrap {
+    white-space: nowrap;
+}
+
+.table-cell-title {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.table-cell-sub {
+    font-size: 0.8rem;
+    margin-top: 0.15rem;
+    max-width: 340px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.row-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.row-actions--end {
+    justify-content: flex-end;
+}
+
+.inline-form {
+    display: inline;
+    margin: 0;
+}
+
+.data-table tbody tr.is-inactive {
+    opacity: 0.6;
+}
+
+.empty-state {
+    text-align: center;
+    padding: 2rem 1rem;
+    color: var(--text-secondary);
+}
+
+/* Formular-Ergänzungen & Validierungsfehler */
+.form-section-gap {
+    margin-top: 1.15rem;
+}
+
+textarea.form-control {
+    resize: vertical;
+    min-height: 4.5rem;
+}
+
+.form-control.is-invalid {
+    border-color: var(--error-border);
+}
+
+.field-error {
+    margin: 0.15rem 0 0;
+    font-size: 0.82rem;
+    color: var(--error-text);
+}
+
+.required-mark {
+    color: var(--error-text);
+}
+
+.btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+@media (max-width: 900px) {
+    .filter-bar__grid {
+        grid-template-columns: 1fr;
+    }
+
+    .header-search {
+        width: 100%;
+        max-width: none;
+    }
+}
