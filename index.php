@@ -9,8 +9,10 @@ declare(strict_types=1);
  * und verteilt eingehende HTTP-Anfragen über den Router.
  */
 
+use ValheimWms\Controller\BookingController;
 use ValheimWms\Controller\ChestController;
 use ValheimWms\Controller\DashboardController;
+use ValheimWms\Controller\InventoryController;
 use ValheimWms\Controller\ItemController;
 use ValheimWms\Controller\SearchController;
 use ValheimWms\Core\Autoloader;
@@ -18,8 +20,10 @@ use ValheimWms\Core\Database;
 use ValheimWms\Core\Router;
 use ValheimWms\Core\Session;
 use ValheimWms\Core\View;
+use ValheimWms\Repository\BookingRepository;
 use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Repository\ItemRepository;
+use ValheimWms\Service\InventoryService;
 use ValheimWms\Service\SmartSearchService;
 
 // 1. Konfiguration & Laufzeit-Einstellungen laden
@@ -109,18 +113,37 @@ $router->setMethodNotAllowedHandler(static function (string $path, array $allowe
 $smartSearch = new SmartSearchService();
 $chestRepository = new ChestRepository($db);
 $itemRepository = new ItemRepository($db);
+$bookingRepository = new BookingRepository($db);
+$inventoryService = new InventoryService($db, $bookingRepository, $chestRepository, $itemRepository);
 
 $dashboardController = new DashboardController($db, $view, $debug);
 $searchController = new SearchController($chestRepository, $itemRepository, $smartSearch, $view);
-$chestController = new ChestController($chestRepository, $smartSearch, $session, $view);
-$itemController = new ItemController($itemRepository, $smartSearch, $session, $view);
+$chestController = new ChestController($chestRepository, $bookingRepository, $smartSearch, $session, $view);
+$itemController = new ItemController($itemRepository, $bookingRepository, $smartSearch, $session, $view);
+$bookingController = new BookingController(
+    $inventoryService,
+    $bookingRepository,
+    $chestRepository,
+    $itemRepository,
+    $smartSearch,
+    $session,
+    $view
+);
+$inventoryController = new InventoryController(
+    $inventoryService,
+    $chestRepository,
+    $itemRepository,
+    $smartSearch,
+    $session,
+    $view
+);
 
 // Dashboard
 $router->get('/', static function () use ($dashboardController): void {
     $dashboardController->index();
 });
 
-// Intelligente Live-Suche (JSON-API, ADR-0002)
+// Intelligente Live-Suche & Bestandsabfrage (JSON-API)
 $router->get('/api/search/global', static function () use ($searchController): void {
     $searchController->global();
 });
@@ -130,8 +153,11 @@ $router->get('/api/search/chests', static function () use ($searchController): v
 $router->get('/api/search/items', static function () use ($searchController): void {
     $searchController->items();
 });
+$router->get('/api/stock', static function () use ($bookingController): void {
+    $bookingController->stockLookup();
+});
 
-// Lagerplätze / Kisten
+// Lagerplätze / Kisten (statische Routen vor {id} registrieren!)
 $router->get('/chests', static function () use ($chestController): void {
     $chestController->index();
 });
@@ -140,6 +166,9 @@ $router->get('/chests/create', static function () use ($chestController): void {
 });
 $router->post('/chests/create', static function () use ($chestController): void {
     $chestController->store();
+});
+$router->get('/chests/{id}', static function (array $params) use ($chestController): void {
+    $chestController->show($params);
 });
 $router->get('/chests/{id}/edit', static function (array $params) use ($chestController): void {
     $chestController->edit($params);
@@ -151,7 +180,7 @@ $router->post('/chests/{id}/toggle', static function (array $params) use ($chest
     $chestController->toggleActive($params);
 });
 
-// Items / Artikelstamm
+// Items / Artikelstamm (statische Routen vor {id} registrieren!)
 $router->get('/items', static function () use ($itemController): void {
     $itemController->index();
 });
@@ -161,6 +190,9 @@ $router->get('/items/create', static function () use ($itemController): void {
 $router->post('/items/create', static function () use ($itemController): void {
     $itemController->store();
 });
+$router->get('/items/{id}', static function (array $params) use ($itemController): void {
+    $itemController->show($params);
+});
 $router->get('/items/{id}/edit', static function (array $params) use ($itemController): void {
     $itemController->edit($params);
 });
@@ -169,6 +201,28 @@ $router->post('/items/{id}/edit', static function (array $params) use ($itemCont
 });
 $router->post('/items/{id}/toggle', static function (array $params) use ($itemController): void {
     $itemController->toggleActive($params);
+});
+
+// Buchungszentrale (Zugang, Abgang, Umbuchung & Journal)
+$router->get('/bookings', static function () use ($bookingController): void {
+    $bookingController->index();
+});
+$router->post('/bookings/receipt', static function () use ($bookingController): void {
+    $bookingController->storeReceipt();
+});
+$router->post('/bookings/issue', static function () use ($bookingController): void {
+    $bookingController->storeIssue();
+});
+$router->post('/bookings/transfer', static function () use ($bookingController): void {
+    $bookingController->storeTransfer();
+});
+
+// Kisten-Schnellinventur
+$router->get('/inventory', static function () use ($inventoryController): void {
+    $inventoryController->index();
+});
+$router->post('/inventory/book', static function () use ($inventoryController): void {
+    $inventoryController->book();
 });
 
 // 7. Anfrage ausführen

@@ -141,7 +141,9 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['category'] !== '' || $filte
                             <tr class="<?= $item->isActive ? '' : 'is-inactive' ?>">
                                 <td>
                                     <div class="table-cell-title">
-                                        <strong><?= $view->e($item->name) ?></strong>
+                                        <a href="<?= $view->e($view->url('/items/' . $item->id)) ?>">
+                                            <strong><?= $view->e($item->name) ?></strong>
+                                        </a>
                                     </div>
                                     <?php if ($item->notes !== null): ?>
                                         <div class="table-cell-sub text-muted">
@@ -175,7 +177,7 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['category'] !== '' || $filte
                                         ?>
                                         <?php foreach ($visibleLocations as $idx => $loc): ?>
                                             <?php if ($idx > 0): ?>, <?php endif; ?>
-                                            <a href="<?= $view->e($view->url('/chests') . '?q=' . rawurlencode($loc['chestName'])) ?>">
+                                            <a href="<?= $view->e($view->url('/chests/' . $loc['chestId'])) ?>">
                                                 <?= $view->e($loc['chestName']) ?>
                                             </a>
                                             <span class="text-muted">

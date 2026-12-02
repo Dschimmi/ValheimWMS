@@ -8,6 +8,8 @@ use ValheimWms\Core\Session;
 use ValheimWms\Core\View;
 use ValheimWms\Model\Chest;
 use ValheimWms\Model\ChestType;
+use ValheimWms\Model\ItemCategory;
+use ValheimWms\Repository\BookingRepository;
 use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Service\SmartSearchService;
 
@@ -17,9 +19,11 @@ use ValheimWms\Service\SmartSearchService;
 final class ChestController
 {
     public const LOCATION_NONE_TOKEN = '__NONE__';
+    private const LEDGER_PAGE_SIZE = 20;
 
     public function __construct(
         private readonly ChestRepository $chestRepository,
+        private readonly BookingRepository $bookingRepository,
         private readonly SmartSearchService $smartSearch,
         private readonly Session $session,
         private readonly View $view
@@ -66,6 +70,77 @@ final class ChestController
                 'q'        => $query,
                 'location' => $locationFilter,
                 'inactive' => $showInactive,
+            ],
+        ]);
+    }
+
+    /**
+     * Zeigt das Kisten-Konto: aktueller Inhalt (aus `v_chest_stock`) und paginierter Kontoauszug.
+     *
+     * GET /chests/{id}
+     *
+     * @param array<string, string> $params
+     */
+    public function show(array $params): void
+    {
+        $id = $this->parsePositiveId($params['id'] ?? '');
+        $chest = $id !== null ? $this->chestRepository->findById($id) : null;
+
+        if ($chest === null) {
+            $this->session->setFlash('error', 'Der angeforderte Lagerplatz wurde nicht gefunden.');
+            $this->redirect('/chests');
+            return;
+        }
+
+        $rawStockItems = $this->chestRepository->findStockItemsByChestId($chest->id);
+        usort(
+            $rawStockItems,
+            fn (array $a, array $b): int => $this->smartSearch->compareNatural($a['itemName'], $b['itemName'])
+        );
+
+        $stockItems = [];
+        foreach ($rawStockItems as $row) {
+            $categoryLabel = ItemCategory::tryFrom($row['itemCategory'])?->label() ?? $row['itemCategory'];
+            $usedSlots = (int) ceil($row['stockQty'] / max(1, $row['stackSize']));
+
+            $stockItems[] = [
+                'itemId'          => $row['itemId'],
+                'itemName'        => $row['itemName'],
+                'categoryLabel'   => $categoryLabel,
+                'stackSize'       => $row['stackSize'],
+                'stockQty'        => $row['stockQty'],
+                'usedSlots'       => $usedSlots,
+                'lastInventoryAt' => $row['lastInventoryAt'],
+                'lastMovementAt'  => $row['lastMovementAt'],
+            ];
+        }
+
+        $totalEntries = $this->bookingRepository->countJournal(null, $chest->id, null);
+        $totalPages = max(1, (int) ceil($totalEntries / self::LEDGER_PAGE_SIZE));
+        $requestedPage = $this->parsePositiveId((string) ($_GET['page'] ?? '')) ?? 1;
+        $currentPage = min($requestedPage, $totalPages);
+        $offset = ($currentPage - 1) * self::LEDGER_PAGE_SIZE;
+
+        $ledgerEntries = $this->bookingRepository->findJournal(
+            limit: self::LEDGER_PAGE_SIZE,
+            offset: $offset,
+            type: null,
+            chestId: $chest->id,
+            itemId: null
+        );
+
+        $this->view->renderResponse('chests/show', [
+            'pageTitle'     => 'Kisten-Konto: ' . $chest->name,
+            'flash'         => $this->session->consumeFlash(),
+            'csrfToken'     => $this->session->getCsrfToken(),
+            'chest'         => $chest,
+            'stockItems'    => $stockItems,
+            'ledgerEntries' => $ledgerEntries,
+            'pagination'    => [
+                'currentPage'  => $currentPage,
+                'totalPages'   => $totalPages,
+                'totalEntries' => $totalEntries,
+                'pageSize'     => self::LEDGER_PAGE_SIZE,
             ],
         ]);
     }

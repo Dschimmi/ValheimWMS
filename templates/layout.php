@@ -22,8 +22,8 @@ $navItems = [
     ['label' => 'Dashboard', 'path' => '/',          'enabled' => true,  'milestone' => 'v0.1.0'],
     ['label' => 'Kisten',    'path' => '/chests',    'enabled' => true, 'milestone' => 'v0.2.0'],
     ['label' => 'Items',     'path' => '/items',     'enabled' => true, 'milestone' => 'v0.2.0'],
-    ['label' => 'Buchungen', 'path' => '/bookings',  'enabled' => false, 'milestone' => 'v0.3.0'],
-    ['label' => 'Inventur',  'path' => '/inventory', 'enabled' => false, 'milestone' => 'v0.3.0'],
+    ['label' => 'Buchungen', 'path' => '/bookings',  'enabled' => true, 'milestone' => 'v0.3.0'],
+    ['label' => 'Inventur',  'path' => '/inventory', 'enabled' => true, 'milestone' => 'v0.3.0'],
     ['label' => 'Rezepte',   'path' => '/recipes',   'enabled' => false, 'milestone' => 'v0.4.0'],
 ];
 ?>
@@ -35,6 +35,7 @@ $navItems = [
     <title><?= $view->e($fullTitle) ?></title>
     <link rel="stylesheet" href="<?= $view->e($view->asset('css/style.css')) ?>">
     <script src="<?= $view->e($view->asset('js/smart-search.js')) ?>" defer></script>
+    <script src="<?= $view->e($view->asset('js/inventory.js')) ?>" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Zum Hauptinhalt springen</a>

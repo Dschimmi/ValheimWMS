@@ -148,7 +148,9 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['location'] !== '' || $filte
                             <tr class="<?= $chest->isActive ? '' : 'is-inactive' ?>">
                                 <td>
                                     <div class="table-cell-title">
-                                        <strong><?= $view->e($chest->name) ?></strong>
+                                        <a href="<?= $view->e($view->url('/chests/' . $chest->id)) ?>">
+                                            <strong><?= $view->e($chest->name) ?></strong>
+                                        </a>
                                         <?php if ($chest->code !== null): ?>
                                             <code class="code-inline"><?= $view->e($chest->code) ?></code>
                                         <?php endif; ?>
@@ -191,6 +193,14 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['location'] !== '' || $filte
                                 </td>
                                 <td class="text-right text-nowrap">
                                     <div class="row-actions row-actions--end">
+                                        <?php if ($chest->isActive): ?>
+                                            <a
+                                                class="btn btn--primary btn--sm"
+                                                href="<?= $view->e($view->url('/inventory') . '?chest_id=' . $chest->id) ?>"
+                                            >
+                                                Inventur
+                                            </a>
+                                        <?php endif; ?>
                                         <a
                                             class="btn btn--secondary btn--sm"
                                             href="<?= $view->e($view->url('/chests/' . $chest->id . '/edit')) ?>"

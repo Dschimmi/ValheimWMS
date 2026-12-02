@@ -8,6 +8,7 @@ use ValheimWms\Core\Session;
 use ValheimWms\Core\View;
 use ValheimWms\Model\Item;
 use ValheimWms\Model\ItemCategory;
+use ValheimWms\Repository\BookingRepository;
 use ValheimWms\Repository\ItemRepository;
 use ValheimWms\Service\SmartSearchService;
 
@@ -16,8 +17,11 @@ use ValheimWms\Service\SmartSearchService;
  */
 final class ItemController
 {
+    private const LEDGER_PAGE_SIZE = 20;
+
     public function __construct(
         private readonly ItemRepository $itemRepository,
+        private readonly BookingRepository $bookingRepository,
         private readonly SmartSearchService $smartSearch,
         private readonly Session $session,
         private readonly View $view
@@ -56,6 +60,56 @@ final class ItemController
                 'q'        => $query,
                 'category' => $categoryFilter?->value ?? '',
                 'inactive' => $showInactive,
+            ],
+        ]);
+    }
+
+    /**
+     * Zeigt das Item-Konto: Bestandsverteilung über alle Lagerplätze und paginierter Kontoauszug.
+     *
+     * GET /items/{id}
+     *
+     * @param array<string, string> $params
+     */
+    public function show(array $params): void
+    {
+        $id = $this->parsePositiveId($params['id'] ?? '');
+        $item = $id !== null ? $this->itemRepository->findById($id, false) : null;
+
+        if ($item === null) {
+            $this->session->setFlash('error', 'Das angeforderte Item wurde nicht gefunden.');
+            $this->redirect('/items');
+            return;
+        }
+
+        $stockLocations = $this->itemRepository->findStockLocationsByItemId($item->id);
+
+        $totalEntries = $this->bookingRepository->countJournal(null, null, $item->id);
+        $totalPages = max(1, (int) ceil($totalEntries / self::LEDGER_PAGE_SIZE));
+        $requestedPage = $this->parsePositiveId((string) ($_GET['page'] ?? '')) ?? 1;
+        $currentPage = min($requestedPage, $totalPages);
+        $offset = ($currentPage - 1) * self::LEDGER_PAGE_SIZE;
+
+        $ledgerEntries = $this->bookingRepository->findJournal(
+            limit: self::LEDGER_PAGE_SIZE,
+            offset: $offset,
+            type: null,
+            chestId: null,
+            itemId: $item->id
+        );
+
+        $this->view->renderResponse('items/show', [
+            'pageTitle'      => 'Item-Konto: ' . $item->name,
+            'flash'          => $this->session->consumeFlash(),
+            'csrfToken'      => $this->session->getCsrfToken(),
+            'item'           => $item,
+            'stockLocations' => $stockLocations,
+            'ledgerEntries'  => $ledgerEntries,
+            'pagination'     => [
+                'currentPage'  => $currentPage,
+                'totalPages'   => $totalPages,
+                'totalEntries' => $totalEntries,
+                'pageSize'     => self::LEDGER_PAGE_SIZE,
             ],
         ]);
     }

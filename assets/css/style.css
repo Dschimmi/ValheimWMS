@@ -906,3 +906,174 @@ textarea.form-control {
         max-width: none;
     }
 }
+
+/* ==========================================================================
+   v0.3.0: Kontoführung, Buchungszentrale, Inventur & Pagination
+   ========================================================================== */
+
+.badge--info {
+    color: var(--info-text);
+    background-color: var(--info-bg);
+    border-color: var(--info-border);
+}
+
+.delta-positive {
+    color: var(--success-text);
+}
+
+.delta-negative {
+    color: var(--error-text);
+}
+
+.delta-neutral {
+    color: var(--text-muted);
+}
+
+.page-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.kpi-value--sm {
+    font-size: 1.2rem;
+    line-height: 1.35;
+}
+
+/* Buchungszentrale: Modus-Tabs & Journal-Filter */
+.mode-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.mode-tab {
+    display: inline-block;
+    padding: 0.35rem 0.75rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background-color: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
+    text-decoration: none;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.mode-tab:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+    text-decoration: none;
+}
+
+.mode-tab.is-active {
+    color: var(--accent-ink);
+    background-color: var(--accent);
+    border-color: var(--accent);
+}
+
+.mode-tab.is-active:hover {
+    color: var(--accent-ink);
+    background-color: var(--accent-hover);
+    border-color: var(--accent-hover);
+}
+
+.stock-hint {
+    color: var(--info-text);
+}
+
+.stock-hint--zero {
+    color: var(--warning-text);
+}
+
+.journal-filter-form {
+    margin-bottom: 1rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.journal-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(160px, 1fr)) auto;
+    gap: 0.85rem;
+    align-items: end;
+}
+
+/* Pagination für Journal & Kontoauszüge */
+.pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    margin-top: 1rem;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.pagination__info {
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Kisten-Schnellinventur */
+.inventory-picker-grid {
+    display: grid;
+    grid-template-columns: minmax(260px, 1fr) auto;
+    gap: 1rem;
+    align-items: end;
+}
+
+.form-control--compact {
+    padding: 0.35rem 0.55rem;
+    font-size: 0.9rem;
+}
+
+.inventory-qty-input {
+    width: 110px;
+    max-width: 100%;
+    margin-left: auto;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.data-table td.empty-table-cell {
+    text-align: center;
+    padding: 1.5rem 0.75rem;
+}
+
+.inventory-add-box {
+    margin-top: 1.25rem;
+    padding: 1rem 1.15rem;
+    background-color: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+
+.inventory-add-box__title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 0.8rem;
+}
+
+.inventory-add-grid {
+    display: grid;
+    grid-template-columns: minmax(240px, 2fr) minmax(140px, 1fr) auto;
+    gap: 0.85rem;
+    align-items: end;
+}
+
+@media (max-width: 900px) {
+    .journal-filter-grid,
+    .inventory-picker-grid,
+    .inventory-add-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .pagination {
+        justify-content: center;
+    }
+}

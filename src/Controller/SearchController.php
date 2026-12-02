@@ -190,7 +190,7 @@ final class SearchController
             'label'     => $chest->name,
             'sublabel'  => implode(' · ', $parts),
             'meta'      => number_format($chest->totalUnits, 0, ',', '.') . ' Stk.',
-            'url'       => $this->view->url('/chests') . '?q=' . rawurlencode($chest->name),
+            'url'       => $this->view->url('/chests/' . $chest->id),
         ];
     }
 
@@ -221,7 +221,7 @@ final class SearchController
             'label'     => $item->name,
             'sublabel'  => $item->category->label() . ' · ' . $stockInfo,
             'meta'      => number_format($item->totalQty, 0, ',', '.') . ' Stk.',
-            'url'       => $this->view->url('/items') . '?q=' . rawurlencode($item->name),
+            'url'       => $this->view->url('/items/' . $item->id),
         ];
     }
 
