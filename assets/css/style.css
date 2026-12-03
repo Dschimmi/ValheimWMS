@@ -1077,3 +1077,141 @@ textarea.form-control {
         justify-content: center;
     }
 }
+
+/* ==========================================================================
+   v0.4.0: Rezepte, Zutaten-Pills & Crafting-Entnahmeplan
+   ========================================================================== */
+
+.recipe-filter-grid {
+    display: grid;
+    grid-template-columns: minmax(220px, 2fr) minmax(150px, 1fr) minmax(150px, 1fr) auto;
+    gap: 0.85rem;
+    align-items: end;
+}
+
+.ingredient-pill-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.ingredient-pill {
+    display: inline-block;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    border: 1px solid var(--border-subtle);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.ingredient-pill:hover {
+    text-decoration: underline;
+}
+
+.ingredient-pill--ok {
+    color: var(--success-text);
+    background-color: var(--success-bg);
+    border-color: var(--success-border);
+}
+
+.ingredient-pill--ok:hover {
+    color: var(--success-text);
+}
+
+.ingredient-pill--missing {
+    color: var(--error-text);
+    background-color: var(--error-bg);
+    border-color: var(--error-border);
+}
+
+.ingredient-pill--missing:hover {
+    color: var(--error-text);
+}
+
+.crafting-batch-bar {
+    display: grid;
+    grid-template-columns: auto minmax(220px, 1fr);
+    gap: 1rem 1.5rem;
+    align-items: end;
+    margin-bottom: 1.25rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.crafting-batch-bar .inventory-qty-input {
+    margin-left: 0;
+}
+
+.crafting-ingredients-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.crafting-ingredient {
+    background-color: var(--bg-surface-alt);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 0.9rem 1rem;
+}
+
+.crafting-ingredient__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    margin-bottom: 0.75rem;
+}
+
+@media (max-width: 900px) {
+    .recipe-filter-grid,
+    .crafting-batch-bar {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* ==========================================================================
+   v0.4.0 (Quick-Create): Dropdown-Anlageoption & natives Modal-Dialogfeld
+   ========================================================================== */
+
+.smart-search__option--create {
+    border-top: 1px dashed var(--border-strong);
+    margin-top: 0.25rem;
+    padding-top: 0.65rem;
+}
+
+.smart-search__label--create {
+    color: var(--accent);
+}
+
+.modal-dialog {
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    width: min(560px, calc(100vw - 2rem));
+    max-width: 100%;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+}
+
+.modal-dialog:not([open]) {
+    display: none;
+}
+
+.modal-dialog::backdrop {
+    background-color: rgba(8, 11, 16, 0.72);
+    backdrop-filter: blur(2px);
+}
+
+.modal-dialog__card {
+    padding: 1.25rem;
+    margin: 0;
+}
+
+.modal-dialog [hidden] {
+    display: none;
+}

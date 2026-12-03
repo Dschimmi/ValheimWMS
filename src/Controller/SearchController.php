@@ -7,8 +7,10 @@ namespace ValheimWms\Controller;
 use ValheimWms\Core\View;
 use ValheimWms\Model\Chest;
 use ValheimWms\Model\Item;
+use ValheimWms\Model\Recipe;
 use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Repository\ItemRepository;
+use ValheimWms\Repository\RecipeRepository;
 use ValheimWms\Service\SmartSearchService;
 
 /**
@@ -22,6 +24,7 @@ final class SearchController
     public function __construct(
         private readonly ChestRepository $chestRepository,
         private readonly ItemRepository $itemRepository,
+        private readonly RecipeRepository $recipeRepository,
         private readonly SmartSearchService $smartSearch,
         private readonly View $view
     ) {
@@ -74,6 +77,14 @@ final class SearchController
                 'primary'   => $chest->name,
                 'secondary' => $chest->searchableSecondaryTexts(),
                 'payload'   => $this->formatChestResult($chest),
+            ];
+        }
+
+        foreach ($this->recipeRepository->findAll(false, null, null, true) as $recipe) {
+            $candidates[] = [
+                'primary'   => $recipe->name,
+                'secondary' => $recipe->searchableSecondaryTexts(),
+                'payload'   => $this->formatRecipeResult($recipe),
             ];
         }
 
@@ -159,6 +170,37 @@ final class SearchController
     }
 
     /**
+     * Intelligente Live-Suche speziell für Rezepte (inkl. Zutatensuche über sekundäre Texte).
+     *
+     * GET /api/search/recipes?q=...&limit=...&include_inactive=0|1
+     */
+    public function recipes(): void
+    {
+        $query = trim((string) ($_GET['q'] ?? ''));
+        $limit = $this->parseLimit($_GET['limit'] ?? null);
+        $includeInactive = ((string) ($_GET['include_inactive'] ?? '0')) === '1';
+
+        $recipes = $this->recipeRepository->findAll($includeInactive, null, null, true);
+        $ranked = $this->smartSearch->rank(
+            $recipes,
+            $query,
+            static fn (Recipe $recipe): string => $recipe->name,
+            static fn (Recipe $recipe): array => $recipe->searchableSecondaryTexts(),
+            $limit
+        );
+
+        $results = [];
+        foreach ($ranked as $recipe) {
+            $results[] = $this->formatRecipeResult($recipe);
+        }
+
+        $this->sendJson([
+            'query'   => $query,
+            'results' => $results,
+        ]);
+    }
+
+    /**
      * Formatiert einen Lagerplatz für das einheitliche Such-Dropdown-Schema.
      *
      * @return array{
@@ -222,6 +264,42 @@ final class SearchController
             'sublabel'  => $item->category->label() . ' · ' . $stockInfo,
             'meta'      => number_format($item->totalQty, 0, ',', '.') . ' Stk.',
             'url'       => $this->view->url('/items/' . $item->id),
+        ];
+    }
+
+    /**
+     * Formatiert ein Rezept inklusive Herstellbarkeits-Status für das Such-Dropdown-Schema.
+     *
+     * @return array{
+     *     id: int,
+     *     type: string,
+     *     typeLabel: string,
+     *     label: string,
+     *     sublabel: string,
+     *     meta: string,
+     *     url: string
+     * }
+     */
+    private function formatRecipeResult(Recipe $recipe): array
+    {
+        $maxCraftable = $recipe->isActive ? $recipe->maxCraftable() : 0;
+
+        if (!$recipe->isActive) {
+            $meta = 'Inaktiv';
+        } elseif ($maxCraftable > 0) {
+            $meta = number_format($maxCraftable, 0, ',', '.') . '× machbar';
+        } else {
+            $meta = 'Fehlt Material';
+        }
+
+        return [
+            'id'        => $recipe->id,
+            'type'      => 'recipe',
+            'typeLabel' => 'Rezept',
+            'label'     => $recipe->name,
+            'sublabel'  => $recipe->recipeType->label() . ' · ' . $recipe->stationDisplay(),
+            'meta'      => $meta,
+            'url'       => $this->view->url('/recipes/' . $recipe->id),
         ];
     }
 

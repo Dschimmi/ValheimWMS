@@ -14,6 +14,7 @@ use ValheimWms\Controller\ChestController;
 use ValheimWms\Controller\DashboardController;
 use ValheimWms\Controller\InventoryController;
 use ValheimWms\Controller\ItemController;
+use ValheimWms\Controller\RecipeController;
 use ValheimWms\Controller\SearchController;
 use ValheimWms\Core\Autoloader;
 use ValheimWms\Core\Database;
@@ -23,6 +24,8 @@ use ValheimWms\Core\View;
 use ValheimWms\Repository\BookingRepository;
 use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Repository\ItemRepository;
+use ValheimWms\Repository\RecipeRepository;
+use ValheimWms\Service\CraftingService;
 use ValheimWms\Service\InventoryService;
 use ValheimWms\Service\SmartSearchService;
 
@@ -114,12 +117,22 @@ $smartSearch = new SmartSearchService();
 $chestRepository = new ChestRepository($db);
 $itemRepository = new ItemRepository($db);
 $bookingRepository = new BookingRepository($db);
+$recipeRepository = new RecipeRepository($db);
 $inventoryService = new InventoryService($db, $bookingRepository, $chestRepository, $itemRepository);
+$craftingService = new CraftingService($recipeRepository, $inventoryService);
 
 $dashboardController = new DashboardController($db, $view, $debug);
-$searchController = new SearchController($chestRepository, $itemRepository, $smartSearch, $view);
+$searchController = new SearchController($chestRepository, $itemRepository, $recipeRepository, $smartSearch, $view);
 $chestController = new ChestController($chestRepository, $bookingRepository, $smartSearch, $session, $view);
 $itemController = new ItemController($itemRepository, $bookingRepository, $smartSearch, $session, $view);
+$recipeController = new RecipeController(
+    $recipeRepository,
+    $itemRepository,
+    $craftingService,
+    $smartSearch,
+    $session,
+    $view
+);
 $bookingController = new BookingController(
     $inventoryService,
     $bookingRepository,
@@ -153,8 +166,14 @@ $router->get('/api/search/chests', static function () use ($searchController): v
 $router->get('/api/search/items', static function () use ($searchController): void {
     $searchController->items();
 });
+$router->get('/api/search/recipes', static function () use ($searchController): void {
+    $searchController->recipes();
+});
 $router->get('/api/stock', static function () use ($bookingController): void {
     $bookingController->stockLookup();
+});
+$router->post('/api/items/quick-create', static function () use ($itemController): void {
+    $itemController->quickCreate();
 });
 
 // Lagerplätze / Kisten (statische Routen vor {id} registrieren!)
@@ -223,6 +242,32 @@ $router->get('/inventory', static function () use ($inventoryController): void {
 });
 $router->post('/inventory/book', static function () use ($inventoryController): void {
     $inventoryController->book();
+});
+
+// Rezepte & Crafting-Abgleich (statische Routen vor {id} registrieren!)
+$router->get('/recipes', static function () use ($recipeController): void {
+    $recipeController->index();
+});
+$router->get('/recipes/create', static function () use ($recipeController): void {
+    $recipeController->create();
+});
+$router->post('/recipes/create', static function () use ($recipeController): void {
+    $recipeController->store();
+});
+$router->get('/recipes/{id}', static function (array $params) use ($recipeController): void {
+    $recipeController->show($params);
+});
+$router->post('/recipes/{id}/consume', static function (array $params) use ($recipeController): void {
+    $recipeController->consume($params);
+});
+$router->get('/recipes/{id}/edit', static function (array $params) use ($recipeController): void {
+    $recipeController->edit($params);
+});
+$router->post('/recipes/{id}/edit', static function (array $params) use ($recipeController): void {
+    $recipeController->update($params);
+});
+$router->post('/recipes/{id}/toggle', static function (array $params) use ($recipeController): void {
+    $recipeController->toggleActive($params);
 });
 
 // 7. Anfrage ausführen

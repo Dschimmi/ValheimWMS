@@ -14,6 +14,168 @@
     let instanceCounter = 0;
 
     /**
+     * Initialisiert das globale `<dialog>`-Modal zum schnellen Anlegen fehlender Items.
+     *
+     * @returns {{open: (initialName: string, returnFocusEl: HTMLElement, onCreated: (item: any) => void) => void}|null}
+     */
+    function createQuickCreateItemHandler() {
+        const dialog = document.querySelector('[data-quick-create-dialog="item"]');
+        if (!(dialog instanceof HTMLDialogElement)) {
+            return null;
+        }
+
+        const endpoint = dialog.dataset.endpoint || '';
+        const form = dialog.querySelector('[data-quick-create-form]');
+        const errorBox = dialog.querySelector('[data-quick-create-error]');
+        const nameInput = dialog.querySelector('[data-quick-create-name]');
+        const submitBtn = dialog.querySelector('[data-quick-create-submit]');
+
+        if (!endpoint || !(form instanceof HTMLFormElement) || !(nameInput instanceof HTMLInputElement)) {
+            return null;
+        }
+
+        /** @type {((item: any) => void)|null} */
+        let activeCallback = null;
+        /** @type {HTMLElement|null} */
+        let returnTarget = null;
+        let isSubmitting = false;
+
+        function clearErrors() {
+            if (errorBox instanceof HTMLElement) {
+                errorBox.hidden = true;
+                errorBox.textContent = '';
+            }
+
+            form.querySelectorAll('[data-quick-create-field-error]').forEach((el) => {
+                if (el instanceof HTMLElement) {
+                    el.hidden = true;
+                    el.textContent = '';
+                }
+            });
+
+            form.querySelectorAll('.is-invalid').forEach((el) => {
+                el.classList.remove('is-invalid');
+            });
+        }
+
+        function setGeneralError(message) {
+            if (errorBox instanceof HTMLElement) {
+                errorBox.textContent = message;
+                errorBox.hidden = false;
+            }
+        }
+
+        function applyFieldErrors(errors) {
+            if (!errors || typeof errors !== 'object') {
+                return;
+            }
+
+            Object.entries(errors).forEach(([field, message]) => {
+                const msgText = String(message || '');
+                const fieldErr = form.querySelector(`[data-quick-create-field-error="${field}"]`);
+                if (fieldErr instanceof HTMLElement) {
+                    fieldErr.textContent = msgText;
+                    fieldErr.hidden = false;
+                }
+
+                const control = form.elements.namedItem(field);
+                if (control instanceof HTMLElement) {
+                    control.classList.add('is-invalid');
+                }
+            });
+        }
+
+        function closeDialog(restoreFocus) {
+            if (dialog.open) {
+                dialog.close();
+            }
+            if (restoreFocus && returnTarget && returnTarget.isConnected) {
+                returnTarget.focus();
+            }
+        }
+
+        dialog.querySelectorAll('[data-quick-create-close]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                closeDialog(true);
+            });
+        });
+
+        dialog.addEventListener('click', (event) => {
+            if (event.target === dialog) {
+                closeDialog(true);
+            }
+        });
+
+        dialog.addEventListener('cancel', () => {
+            if (returnTarget && returnTarget.isConnected) {
+                window.setTimeout(() => returnTarget?.focus(), 0);
+            }
+        });
+
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (isSubmitting) {
+                return;
+            }
+
+            clearErrors();
+            isSubmitting = true;
+            if (submitBtn instanceof HTMLButtonElement) {
+                submitBtn.disabled = true;
+            }
+
+            try {
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { Accept: 'application/json' },
+                    body: new FormData(form),
+                });
+
+                const payload = await response.json().catch(() => null);
+                if (!response.ok || !payload || !payload.ok || !payload.item) {
+                    setGeneralError(
+                        payload && payload.message
+                            ? String(payload.message)
+                            : 'Das Item konnte nicht gespeichert werden.'
+                    );
+                    applyFieldErrors(payload ? payload.errors : null);
+                    return;
+                }
+
+                const callback = activeCallback;
+                const createdItem = payload.item;
+                activeCallback = null;
+                closeDialog(false);
+
+                if (typeof callback === 'function') {
+                    callback(createdItem);
+                }
+            } catch {
+                setGeneralError('Netzwerkfehler beim Anlegen des Items.');
+            } finally {
+                isSubmitting = false;
+                if (submitBtn instanceof HTMLButtonElement) {
+                    submitBtn.disabled = false;
+                }
+            }
+        });
+
+        return {
+            open(initialName, returnFocusEl, onCreated) {
+                form.reset();
+                clearErrors();
+                nameInput.value = initialName.trim();
+                returnTarget = returnFocusEl;
+                activeCallback = onCreated;
+
+                dialog.showModal();
+                nameInput.focus();
+                nameInput.select();
+            },
+        };
+    }
+
+    /**
      * Erzeugt den Label-Knoten mit XSS-sicherer `<mark>`-Hervorhebung (ohne innerHTML).
      *
      * @param {string} text
@@ -60,7 +222,7 @@
      *
      * @param {HTMLElement} container
      */
-    function initSmartSearch(container) {
+    function initSmartSearch(container, quickCreateItemHandler) {
         const input = container.querySelector('[data-smart-search-input]');
         const listbox = container.querySelector('[data-smart-search-list]');
         const hiddenValueInput = container.querySelector('[data-smart-search-value]');
@@ -78,6 +240,9 @@
         const minChars = Number.parseInt(container.dataset.minChars || (mode === 'select' ? '0' : '1'), 10);
         const limit = Number.parseInt(container.dataset.limit || '8', 10);
         const showTypeBadge = container.dataset.showType === '1' || mode === 'navigate';
+        const quickCreateEnabled = container.dataset.quickCreate === 'item'
+            && mode === 'select'
+            && quickCreateItemHandler !== null;
 
         instanceCounter += 1;
         const idPrefix = listbox.id || `smart-search-list-${instanceCounter}`;
@@ -86,6 +251,7 @@
 
         /** @type {Array<{id: number, type: string, typeLabel: string, label: string, sublabel: string, meta: string, url: string}>} */
         let currentResults = [];
+        let quickCreateQuery = null;
         let activeIndex = -1;
         let debounceTimer = null;
         /** @type {AbortController|null} */
@@ -164,14 +330,34 @@
             }
         }
 
+        function triggerQuickCreate(queryText) {
+            if (!quickCreateEnabled || !quickCreateItemHandler) {
+                return;
+            }
+
+            closeList();
+            quickCreateItemHandler.open(queryText, input, (createdItem) => {
+                selectResult(createdItem);
+            });
+        }
+
         function renderResults(results, query) {
+            const trimmedQuery = query.trim();
+            const lowerQuery = trimmedQuery.toLowerCase();
+            const hasExactMatch = trimmedQuery !== '' && results.some(
+                (r) => String(r.label || '').trim().toLowerCase() === lowerQuery
+            );
+
             currentResults = results;
+            quickCreateQuery = (quickCreateEnabled && trimmedQuery !== '' && !hasExactMatch)
+                ? trimmedQuery
+                : null;
             activeIndex = -1;
             input.removeAttribute('aria-activedescendant');
             listbox.replaceChildren();
 
-            if (results.length === 0) {
-                if (query.trim().length < Math.max(1, minChars)) {
+            if (results.length === 0 && quickCreateQuery === null) {
+                if (trimmedQuery.length < Math.max(1, minChars)) {
                     closeList();
                     return;
                 }
@@ -240,6 +426,42 @@
 
                 listbox.appendChild(option);
             });
+
+            if (quickCreateQuery !== null) {
+                const createIdx = results.length;
+                const createQuery = quickCreateQuery;
+                const createOption = document.createElement('li');
+                createOption.id = `${idPrefix}-opt-${createIdx}`;
+                createOption.className = 'smart-search__option smart-search__option--create';
+                createOption.setAttribute('role', 'option');
+                createOption.setAttribute('aria-selected', 'false');
+
+                const createMain = document.createElement('div');
+                createMain.className = 'smart-search__main';
+
+                const createLabel = document.createElement('span');
+                createLabel.className = 'smart-search__label smart-search__label--create';
+                createLabel.textContent = `+ Item „${createQuery}“ neu anlegen`;
+                createMain.appendChild(createLabel);
+
+                const createSub = document.createElement('span');
+                createSub.className = 'smart-search__sublabel';
+                createSub.textContent = 'Öffnet Kurzformular ohne die aktuelle Eingabe zu verlieren';
+                createMain.appendChild(createSub);
+
+                createOption.appendChild(createMain);
+
+                createOption.addEventListener('mousedown', (event) => {
+                    event.preventDefault();
+                    triggerQuickCreate(createQuery);
+                });
+
+                createOption.addEventListener('mouseenter', () => {
+                    setActiveIndex(createIdx);
+                });
+
+                listbox.appendChild(createOption);
+            }
 
             openList();
         }
@@ -329,9 +551,11 @@
         });
 
         input.addEventListener('keydown', (event) => {
+            const optionCount = listbox.querySelectorAll('[role="option"]').length;
+
             if (event.key === 'ArrowDown') {
                 event.preventDefault();
-                if (!isOpen() && currentResults.length > 0) {
+                if (!isOpen() && optionCount > 0) {
                     openList();
                 }
                 if (isOpen()) {
@@ -342,8 +566,8 @@
 
             if (event.key === 'ArrowUp') {
                 event.preventDefault();
-                if (isOpen()) {
-                    setActiveIndex(activeIndex <= 0 ? currentResults.length - 1 : activeIndex - 1);
+                if (isOpen() && optionCount > 0) {
+                    setActiveIndex(activeIndex <= 0 ? optionCount - 1 : activeIndex - 1);
                 }
                 return;
             }
@@ -356,13 +580,17 @@
                 return;
             }
 
-            if (event.key === 'Enter') {
-                if (isOpen() && activeIndex >= 0 && currentResults[activeIndex]) {
-                    event.preventDefault();
+            if (event.key === 'Enter' && isOpen()) {
+                event.preventDefault();
+
+                if (activeIndex >= 0 && currentResults[activeIndex]) {
                     selectResult(currentResults[activeIndex]);
-                } else if (mode === 'navigate' && isOpen() && currentResults.length > 0) {
-                    event.preventDefault();
+                } else if (activeIndex === currentResults.length && quickCreateQuery !== null) {
+                    triggerQuickCreate(quickCreateQuery);
+                } else if (currentResults.length > 0) {
                     selectResult(currentResults[0]);
+                } else if (quickCreateQuery !== null) {
+                    triggerQuickCreate(quickCreateQuery);
                 }
             }
         });
@@ -384,9 +612,11 @@
     }
 
     document.addEventListener('DOMContentLoaded', () => {
+        const quickCreateItemHandler = createQuickCreateItemHandler();
+
         document.querySelectorAll('[data-smart-search]').forEach((el) => {
             if (el instanceof HTMLElement) {
-                initSmartSearch(el);
+                initSmartSearch(el, quickCreateItemHandler);
             }
         });
     });

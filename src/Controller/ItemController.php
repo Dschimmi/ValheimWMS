@@ -327,6 +327,74 @@ final class ItemController
     }
 
     /**
+     * Legt ein fehlendes Item inline per JSON-Request an (ohne Verlassen der aktuellen Maske).
+     *
+     * POST /api/items/quick-create
+     */
+    public function quickCreate(): void
+    {
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->sendJson([
+                'ok'      => false,
+                'message' => 'Ungültiges Sicherheitstoken (CSRF). Bitte Seite neu laden.',
+                'errors'  => [],
+            ], 403);
+            return;
+        }
+
+        $validation = $this->validateFormInput($_POST, null);
+        if ($validation['errors'] !== [] || $validation['validated'] === null) {
+            $this->sendJson([
+                'ok'      => false,
+                'message' => 'Bitte prüfe die markierten Eingaben.',
+                'errors'  => $validation['errors'],
+            ], 422);
+            return;
+        }
+
+        $data = $validation['validated'];
+        $newId = $this->itemRepository->create(
+            name: $data['name'],
+            category: $data['category'],
+            stackSize: $data['stackSize'],
+            notes: $data['notes']
+        );
+
+        $this->sendJson([
+            'ok'   => true,
+            'item' => [
+                'id'        => $newId,
+                'type'      => 'item',
+                'typeLabel' => 'Item',
+                'label'     => $data['name'],
+                'sublabel'  => $data['category']->label() . ' · Nicht auf Lager',
+                'meta'      => '0 Stk.',
+                'url'       => $this->view->url('/items/' . $newId),
+            ],
+        ], 201);
+    }
+
+    /**
+     * Sendet eine UTF-8-JSON-Antwort für Inline-API-Endpunkte.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function sendJson(array $payload, int $statusCode = 200): void
+    {
+        http_response_code($statusCode);
+        header('Content-Type: application/json; charset=UTF-8');
+        header('Cache-Control: no-store, max-age=0');
+        echo json_encode(
+            $payload,
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        );
+    }
+
+    /**
      * Validiert die POST-Eingaben gemeinsam für Anlegen und Bearbeiten.
      *
      * @param array<string, mixed> $post

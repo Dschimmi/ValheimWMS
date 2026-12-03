@@ -54,10 +54,11 @@ Im praktischen Spielalltag von *Valheim* entstehen rasch viele Lagerkisten (teil
   * `"322"` gegen `["3-2-10", "3-2-2", "3-2-20"]` → **`3-2-2` → `3-2-20`**
   * `"aguen"` (Buchstabendreher) → findet **`Augen`** (Tier 8)
 
-### 2.4 Barrierefreiheit & CSP-Konformität der Live-Suche
-* **Entscheidung:** Die Frontend-Suche (`assets/js/smart-search.js`) wird als reine externe Vanilla-JS-Datei ohne Inline-Events (`onclick`, `oninput` etc.) umgesetzt (`script-src 'self'` bleibt vollständig erhalten).
-* **Tastaturbedienbarkeit:** Vollständige Steuerung über `Pfeil hoch`/`Pfeil runter`, `Enter`, `Escape` sowie semantische ARIA-Attribute (`role="combobox"`, `role="listbox"`, `role="option"`, `aria-expanded`, `aria-activedescendant`).
-* **Progressive Enhancement:** Listenfilter funktionieren auch bei deaktiviertem JavaScript per regulärem GET-Formular über denselben `SmartSearchService`.
+### 2.4 Barrierefreiheit, CSP-Konformität & Inline-Quick-Create der Live-Suche
+* **Entscheidung:** Die Frontend-Suche (`assets/js/smart-search.js`) wird als reine externe Vanilla-JS-Datei ohne Inline-Events (`onclick`, `oninput` etc.) und ohne `innerHTML` umgesetzt (`script-src 'self'` bleibt vollständig erhalten).
+* **Tastaturbedienbarkeit & Overlay-Schutz:** Vollständige Steuerung über `Pfeil hoch`/`Pfeil runter`, `Enter`, `Escape` sowie semantische ARIA-Attribute (`role="combobox"`, `role="listbox"`, `role="option"`, `aria-expanded`, `aria-activedescendant`). Solange ein Such-Dropdown oder ein Modal geöffnet ist, verhindert `Enter` stets das Absenden dahinterliegender Formulare.
+* **Inline-Quick-Create für fehlende Items (`v0.4.0`):** Auswahl-Comboboxen mit `data-quick-create="item"` (Rezepte, Inventur, Buchungen) bieten bei fehlendem exaktem Treffer direkt im Dropdown das Anlegen des Items über ein natives HTML5-`<dialog>`-Modal (`POST /api/items/quick-create`, CSRF-geschützt) an und übernehmen das neu angelegte Item unmittelbar ohne Verlust der aktuellen Formulareingaben.
+* **Progressive Enhancement:** Listenfilter und Formulare funktionieren auch bei deaktiviertem JavaScript über denselben `SmartSearchService` bzw. serverseitige Fallbacks.
 
 ### 2.5 Seitenstruktur (6 Hauptbereiche)
 1. **Header:** Hauptnavigation + globale intelligente Schnellsuche.

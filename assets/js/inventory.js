@@ -473,15 +473,6 @@
             if (addBtn instanceof HTMLButtonElement) {
                 addBtn.addEventListener('click', addSelectedRow);
             }
-
-            if (qtyInput instanceof HTMLInputElement) {
-                qtyInput.addEventListener('keydown', (event) => {
-                    if (event.key === 'Enter') {
-                        event.preventDefault();
-                        addSelectedRow();
-                    }
-                });
-            }
         }
 
         // Initiale Berechnung beim Laden (inkl. 422-Fehler-Reloads)

@@ -307,6 +307,120 @@ final class InventoryService
     }
 
     /**
+     * Verbucht den Zutatenverbrauch einer Herstellung atomar als einen gemeinsamen `CRAFTING`-Beleg (ADR-0003).
+     *
+     * Sperrt alle betroffenen `(chest_id, item_id)`-Zeilen in deterministisch aufsteigender Reihenfolge
+     * per `SELECT ... FOR UPDATE` und prüft alle Kistenbestände vollständig vor dem ersten Schreibzugriff.
+     *
+     * @param list<array{chestId: int, itemId: int, quantity: int}> $deductions
+     *
+     * @throws DomainException Bei leerer Entnahmeliste, Unterdeckung oder inaktiven Stammdaten.
+     */
+    public function bookCraftingConsumption(array $deductions, ?string $referenceNote = null): int
+    {
+        if ($deductions === []) {
+            throw new DomainException('Es wurden keine Zutaten-Entnahmen zum Verbuchen angegeben.');
+        }
+
+        // Identische (chestId, itemId)-Paare zusammenführen und Mengen validieren
+        /** @var array<string, array{chestId: int, itemId: int, quantity: int}> $merged */
+        $merged = [];
+        foreach ($deductions as $line) {
+            $chestId = $line['chestId'];
+            $itemId = $line['itemId'];
+            $quantity = $line['quantity'];
+
+            if ($chestId <= 0 || $itemId <= 0) {
+                throw new DomainException('Ungültige Lagerplatz- oder Item-ID in der Crafting-Entnahme.');
+            }
+
+            $this->assertPositiveQuantity($quantity);
+
+            $key = $chestId . ':' . $itemId;
+            if (!isset($merged[$key])) {
+                $merged[$key] = [
+                    'chestId'  => $chestId,
+                    'itemId'   => $itemId,
+                    'quantity' => $quantity,
+                ];
+            } else {
+                $sum = $merged[$key]['quantity'] + $quantity;
+                $this->assertPositiveQuantity($sum);
+                $merged[$key]['quantity'] = $sum;
+            }
+        }
+
+        // Deadlock-sichere Lock-Reihenfolge: aufsteigend nach (chestId, itemId)
+        $normalized = array_values($merged);
+        usort(
+            $normalized,
+            static fn (array $a, array $b): int =>
+                ($a['chestId'] <=> $b['chestId']) ?: ($a['itemId'] <=> $b['itemId'])
+        );
+
+        /** @var int $bookingId */
+        $bookingId = $this->db->transaction(function () use ($normalized, $referenceNote): int {
+            /** @var array<int, Chest> $chestsById */
+            $chestsById = [];
+            /** @var array<int, Item> $itemsById */
+            $itemsById = [];
+
+            foreach ($normalized as $line) {
+                if (!isset($chestsById[$line['chestId']])) {
+                    $chestsById[$line['chestId']] = $this->assertActiveChest($line['chestId']);
+                }
+                if (!isset($itemsById[$line['itemId']])) {
+                    $itemsById[$line['itemId']] = $this->assertActiveItem($line['itemId']);
+                }
+            }
+
+            // Alle Zeilen sperren und Bestände vollständig prüfen, bevor geschrieben wird
+            /** @var list<array{chestId: int, itemId: int, quantity: int, newQty: int}> $plannedUpdates */
+            $plannedUpdates = [];
+            foreach ($normalized as $line) {
+                $chest = $chestsById[$line['chestId']];
+                $item = $itemsById[$line['itemId']];
+                $currentQty = $this->lockOrInitStockRow($chest->id, $item->id);
+
+                if ($currentQty < $line['quantity']) {
+                    throw new DomainException(
+                        sprintf(
+                            'Nicht genügend Bestand für "%s" in Lagerplatz "%s" (verfügbar: %s Stk., angefordert: %s Stk.).',
+                            $item->name,
+                            $chest->name,
+                            number_format($currentQty, 0, ',', '.'),
+                            number_format($line['quantity'], 0, ',', '.')
+                        )
+                    );
+                }
+
+                $plannedUpdates[] = [
+                    'chestId'  => $chest->id,
+                    'itemId'   => $item->id,
+                    'quantity' => $line['quantity'],
+                    'newQty'   => $currentQty - $line['quantity'],
+                ];
+            }
+
+            $bookingId = $this->bookingRepository->insertBookingHeader(BookingType::CRAFTING, $referenceNote);
+
+            foreach ($plannedUpdates as $update) {
+                $this->updateStockQuantity($update['chestId'], $update['itemId'], $update['newQty'], false);
+                $this->bookingRepository->insertBookingEntry(
+                    bookingId: $bookingId,
+                    chestId: $update['chestId'],
+                    itemId: $update['itemId'],
+                    quantityDelta: -$update['quantity']
+                );
+            }
+
+            return $bookingId;
+        });
+
+        return $bookingId;
+    }
+
+    /**
      * Stellt atomar sicher, dass die Zeile `(chest_id, item_id)` existiert, sperrt sie per `FOR UPDATE`
      * und liefert den aktuellen Buchbestand.
      */

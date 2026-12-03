@@ -24,7 +24,7 @@ $navItems = [
     ['label' => 'Items',     'path' => '/items',     'enabled' => true, 'milestone' => 'v0.2.0'],
     ['label' => 'Buchungen', 'path' => '/bookings',  'enabled' => true, 'milestone' => 'v0.3.0'],
     ['label' => 'Inventur',  'path' => '/inventory', 'enabled' => true, 'milestone' => 'v0.3.0'],
-    ['label' => 'Rezepte',   'path' => '/recipes',   'enabled' => false, 'milestone' => 'v0.4.0'],
+    ['label' => 'Rezepte',   'path' => '/recipes',   'enabled' => true, 'milestone' => 'v0.4.0'],
 ];
 ?>
 <!DOCTYPE html>
@@ -36,6 +36,7 @@ $navItems = [
     <link rel="stylesheet" href="<?= $view->e($view->asset('css/style.css')) ?>">
     <script src="<?= $view->e($view->asset('js/smart-search.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/inventory.js')) ?>" defer></script>
+    <script src="<?= $view->e($view->asset('js/recipes.js')) ?>" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Zum Hauptinhalt springen</a>
@@ -81,7 +82,7 @@ $navItems = [
                 aria-label="Globale Schnellsuche"
             >
                 <label class="sr-only" for="global-smart-search">
-                    Item oder Lagerplatz schnell suchen
+                    Item, Lagerplatz oder Rezept schnell suchen
                 </label>
                 <div
                     class="smart-search"
@@ -96,7 +97,7 @@ $navItems = [
                         name="q"
                         type="search"
                         class="form-control"
-                        placeholder="Schnellsuche: Item oder Lagerplatz …"
+                        placeholder="Schnellsuche: Item, Lagerplatz oder Rezept …"
                         autocomplete="off"
                         role="combobox"
                         aria-autocomplete="list"
@@ -143,5 +144,109 @@ $navItems = [
             <span>Lokale Lagerverwaltung &amp; Kontoführung</span>
         </div>
     </footer>
+
+    <?php if (isset($csrfToken) && is_string($csrfToken) && $csrfToken !== ''): ?>
+        <dialog
+            id="quick-create-item-dialog"
+            class="modal-dialog"
+            aria-labelledby="quick-create-item-title"
+            data-quick-create-dialog="item"
+            data-endpoint="<?= $view->e($view->url('/api/items/quick-create')) ?>"
+        >
+            <form class="modal-dialog__card" method="post" data-quick-create-form>
+                <input type="hidden" name="_csrf_token" value="<?= $view->e($csrfToken) ?>">
+
+                <div class="card-header">
+                    <h2 id="quick-create-item-title" class="card-title">Neues Item schnell anlegen</h2>
+                    <button
+                        type="button"
+                        class="btn btn--secondary btn--sm"
+                        aria-label="Dialog schließen"
+                        data-quick-create-close
+                    >
+                        ✕
+                    </button>
+                </div>
+
+                <div class="alert alert--error" role="alert" hidden data-quick-create-error></div>
+
+                <div class="form-group">
+                    <label class="form-label" for="qc-item-name">
+                        Item-Name <span class="required-mark" aria-hidden="true">*</span>
+                    </label>
+                    <input
+                        id="qc-item-name"
+                        name="name"
+                        type="text"
+                        maxlength="120"
+                        required
+                        class="form-control"
+                        placeholder="z. B. Gefrorene Drüse"
+                        data-quick-create-name
+                    >
+                    <p class="field-error" role="alert" hidden data-quick-create-field-error="name"></p>
+                </div>
+
+                <div class="form-grid form-section-gap">
+                    <div class="form-group">
+                        <label class="form-label" for="qc-item-category">
+                            Kategorie <span class="required-mark" aria-hidden="true">*</span>
+                        </label>
+                        <select
+                            id="qc-item-category"
+                            name="category"
+                            required
+                            class="form-control"
+                            data-quick-create-category
+                        >
+                            <?php foreach (\ValheimWms\Model\ItemCategory::options() as $catValue => $catLabel): ?>
+                                <option value="<?= $view->e($catValue) ?>">
+                                    <?= $view->e($catLabel) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="category"></p>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="qc-item-stack">Stackgröße (optional)</label>
+                        <input
+                            id="qc-item-stack"
+                            name="stack_size"
+                            type="number"
+                            min="1"
+                            max="65535"
+                            step="1"
+                            class="form-control"
+                            placeholder="Automatisch (Kategorie)"
+                        >
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="stack_size"></p>
+                    </div>
+                </div>
+
+                <div class="form-group form-section-gap">
+                    <label class="form-label" for="qc-item-notes">Notiz (optional)</label>
+                    <input
+                        id="qc-item-notes"
+                        name="notes"
+                        type="text"
+                        maxlength="255"
+                        class="form-control"
+                        placeholder="z. B. Drop von Drachen im Gebirge"
+                    >
+                    <p class="field-error" role="alert" hidden data-quick-create-field-error="notes"></p>
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn btn--primary" data-quick-create-submit>
+                        Item anlegen &amp; übernehmen
+                    </button>
+                    <button type="button" class="btn btn--secondary" data-quick-create-close>
+                        Abbrechen
+                    </button>
+                </div>
+            </form>
+        </dialog>
+    <?php endif; ?>
 </body>
 </html>

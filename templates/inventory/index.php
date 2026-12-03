@@ -376,6 +376,7 @@ $deltaClass = static function (int $delta): string {
                                 data-endpoint="<?= $view->e($view->url('/api/search/items')) ?>"
                                 data-mode="select"
                                 data-min-chars="0"
+                                data-quick-create="item"
                             >
                                 <input
                                     type="hidden"
