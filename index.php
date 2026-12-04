@@ -27,6 +27,7 @@ use ValheimWms\Repository\ItemRepository;
 use ValheimWms\Repository\RecipeRepository;
 use ValheimWms\Service\CraftingService;
 use ValheimWms\Service\InventoryService;
+use ValheimWms\Service\RecipeCraftabilityService;
 use ValheimWms\Service\SmartSearchService;
 
 // 1. Konfiguration & Laufzeit-Einstellungen laden
@@ -120,15 +121,24 @@ $bookingRepository = new BookingRepository($db);
 $recipeRepository = new RecipeRepository($db);
 $inventoryService = new InventoryService($db, $bookingRepository, $chestRepository, $itemRepository);
 $craftingService = new CraftingService($recipeRepository, $inventoryService);
+$craftabilityService = new RecipeCraftabilityService();
 
 $dashboardController = new DashboardController($db, $view, $debug);
-$searchController = new SearchController($chestRepository, $itemRepository, $recipeRepository, $smartSearch, $view);
+$searchController = new SearchController(
+    $chestRepository,
+    $itemRepository,
+    $recipeRepository,
+    $craftabilityService,
+    $smartSearch,
+    $view
+);
 $chestController = new ChestController($chestRepository, $bookingRepository, $smartSearch, $session, $view);
 $itemController = new ItemController($itemRepository, $bookingRepository, $smartSearch, $session, $view);
 $recipeController = new RecipeController(
     $recipeRepository,
     $itemRepository,
     $craftingService,
+    $craftabilityService,
     $smartSearch,
     $session,
     $view

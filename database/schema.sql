@@ -136,17 +136,26 @@ CREATE TABLE IF NOT EXISTS `crafting_stations` (
 
 INSERT IGNORE INTO `crafting_stations` (`name`, `sort_order`) VALUES
     ('Ohne Station / Hand', 10),
+    ('Kohlenmeiler', 15),
     ('Werkbank', 20),
+    ('Schmelzofen', 25),
     ('Schmiede', 30),
+    ('Kochstation', 32),
+    ('Eiserne Kochstation', 34),
     ('Kessel', 40),
     ('Vorbereitungstisch', 50),
     ('Met-Mischkessel', 60),
     ('Met-Gärfass', 70),
     ('Steinofen', 80),
     ('Steinmetz', 90),
+    ('Hochofen', 92),
+    ('Windmühle', 94),
+    ('Spinnrad', 96),
     ('Handwerkstisch', 100),
+    ('Eitr-Raffinerie', 105),
     ('Schwarzschmiede', 110),
-    ('Galdr-Tisch', 120);
+    ('Galdr-Tisch', 120),
+    ('Schmiede des Potentials', 130);
 
 -- ----------------------------------------------------------------------------
 -- 6. Rezepte (Kochen, Met, Waffen, Ruestungen, Bauen)

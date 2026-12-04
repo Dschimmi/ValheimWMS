@@ -9,6 +9,19 @@ declare(strict_types=1);
  * @var string $csrfToken
  * @var \ValheimWms\Model\Recipe $recipe
  * @var int $maxCraftable
+ * @var array{
+ *     directMax: int,
+ *     withPrecursorsMax: int,
+ *     status: 'direct'|'precursor'|'missing'|'inactive',
+ *     ingredients: array<int, array{
+ *         status: 'ok'|'craftable'|'missing',
+ *         directQty: int,
+ *         missingDirectQty: int,
+ *         craftableQty: int,
+ *         producerRecipeId: ?int,
+ *         producerRecipeName: ?string
+ *     }>
+ * }|null $craftability
  * @var int $batches
  * @var list<array{
  *     itemId: int,
@@ -34,6 +47,9 @@ declare(strict_types=1);
 
 $outputLabel = $recipe->outputDisplay();
 $canConsume = $recipe->isActive && $maxCraftable > 0;
+$withPrecursorsMax = $craftability['withPrecursorsMax'] ?? $maxCraftable;
+$recipeStatus = $craftability['status']
+    ?? ($recipe->isActive ? ($maxCraftable > 0 ? 'direct' : 'missing') : 'inactive');
 ?>
 
 <section class="page-header" aria-labelledby="recipe-show-heading">
@@ -43,9 +59,13 @@ $canConsume = $recipe->isActive && $maxCraftable > 0;
             <span class="badge badge--neutral"><?= $view->e($recipe->recipeType->label()) ?></span>
             <?php if (!$recipe->isActive): ?>
                 <span class="badge badge--neutral">Inaktiv</span>
-            <?php elseif ($maxCraftable > 0): ?>
+            <?php elseif ($recipeStatus === 'direct'): ?>
                 <span class="badge badge--success">
                     <?= $view->e(number_format($maxCraftable, 0, ',', '.')) ?>× machbar
+                </span>
+            <?php elseif ($recipeStatus === 'precursor'): ?>
+                <span class="badge badge--warning">
+                    <?= $view->e(number_format($withPrecursorsMax, 0, ',', '.')) ?>× (mit Vorstufe)
                 </span>
             <?php else: ?>
                 <span class="badge badge--error">Fehlt Material</span>
@@ -90,6 +110,11 @@ $canConsume = $recipe->isActive && $maxCraftable > 0;
             <strong class="kpi-value">
                 <?= $view->e(number_format($maxCraftable, 0, ',', '.')) ?>×
             </strong>
+            <?php if ($recipe->isActive && $withPrecursorsMax > $maxCraftable): ?>
+                <span class="badge badge--warning">
+                    Mit Vorstufen: <?= $view->e(number_format($withPrecursorsMax, 0, ',', '.')) ?>×
+                </span>
+            <?php endif; ?>
         </article>
         <article class="kpi-card">
             <span class="kpi-label">Zutaten-Positionen</span>
@@ -356,7 +381,13 @@ $canConsume = $recipe->isActive && $maxCraftable > 0;
                 <h2 id="recipe-ingredients-readonly-heading" class="card-title">
                     Zutaten &amp; Verfügbarkeit (für 1× Herstellung)
                 </h2>
-                <span class="badge badge--error">Nicht genügend Material</span>
+                <?php if ($recipeStatus === 'precursor'): ?>
+                    <span class="badge badge--warning">
+                        Mit Vorstufen machbar (<?= $view->e(number_format($withPrecursorsMax, 0, ',', '.')) ?>×)
+                    </span>
+                <?php else: ?>
+                    <span class="badge badge--error">Nicht genügend Material</span>
+                <?php endif; ?>
             </div>
 
             <?php if ($plan === []): ?>
@@ -422,8 +453,23 @@ $canConsume = $recipe->isActive && $maxCraftable > 0;
                                         <?php endif; ?>
                                     </td>
                                     <td class="text-nowrap">
+                                        <?php $ingInfo = $craftability['ingredients'][$ing['itemId']] ?? null; ?>
                                         <?php if ($ing['satisfied']): ?>
                                             <span class="badge badge--success">Vorhanden</span>
+                                        <?php elseif ($ingInfo !== null && $ingInfo['status'] === 'craftable'): ?>
+                                            <div class="row-actions">
+                                                <span class="badge badge--warning">
+                                                    Vorstufe machbar (<?= $view->e(number_format($ingInfo['craftableQty'], 0, ',', '.')) ?>×)
+                                                </span>
+                                                <?php if ($ingInfo['producerRecipeId'] !== null): ?>
+                                                    <a
+                                                        class="btn btn--secondary btn--sm"
+                                                        href="<?= $view->e($view->url('/recipes/' . $ingInfo['producerRecipeId'])) ?>"
+                                                    >
+                                                        → <?= $view->e($ingInfo['producerRecipeName'] ?? 'Vorstufe') ?>
+                                                    </a>
+                                                <?php endif; ?>
+                                            </div>
                                         <?php else: ?>
                                             <span class="badge badge--error">Fehlt</span>
                                         <?php endif; ?>

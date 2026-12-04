@@ -13,6 +13,7 @@ use ValheimWms\Model\RecipeType;
 use ValheimWms\Repository\ItemRepository;
 use ValheimWms\Repository\RecipeRepository;
 use ValheimWms\Service\CraftingService;
+use ValheimWms\Service\RecipeCraftabilityService;
 use ValheimWms\Service\SmartSearchService;
 
 /**
@@ -24,6 +25,7 @@ final class RecipeController
         private readonly RecipeRepository $recipeRepository,
         private readonly ItemRepository $itemRepository,
         private readonly CraftingService $craftingService,
+        private readonly RecipeCraftabilityService $craftabilityService,
         private readonly SmartSearchService $smartSearch,
         private readonly Session $session,
         private readonly View $view
@@ -46,18 +48,33 @@ final class RecipeController
 
         $allLoaded = $this->recipeRepository->findAll($showInactive, $typeFilter, $stationIdFilter, true);
 
+        // Vollständigen aktiven BOM-Graphen für Vorstufen-Prüfung bereitstellen (ADR-0004)
+        $isUnfilteredActiveSet = !$showInactive && $typeFilter === null && $stationIdFilter === null;
+        $allActiveRecipes = $isUnfilteredActiveSet
+            ? $allLoaded
+            : $this->recipeRepository->findAll(false, null, null, true);
+
+        $craftabilityMap = $this->craftabilityService->analyze($allActiveRecipes, $allLoaded);
+
         $craftableTotal = 0;
+        $precursorTotal = 0;
         $filtered = [];
+
         foreach ($allLoaded as $recipe) {
-            $isCraftable = $recipe->isActive && $recipe->isCraftable();
-            if ($isCraftable) {
+            $status = $craftabilityMap[$recipe->id]['status'] ?? 'missing';
+            if ($status === 'direct') {
                 $craftableTotal++;
+            } elseif ($status === 'precursor') {
+                $precursorTotal++;
             }
 
-            if ($statusFilter === 'craftable' && !$isCraftable) {
+            if ($statusFilter === 'craftable' && $status !== 'direct') {
                 continue;
             }
-            if ($statusFilter === 'missing' && $isCraftable) {
+            if ($statusFilter === 'precursor' && $status !== 'precursor') {
+                continue;
+            }
+            if ($statusFilter === 'missing' && $status !== 'missing') {
                 continue;
             }
 
@@ -75,11 +92,20 @@ final class RecipeController
             $recipes = $filtered;
             usort(
                 $recipes,
-                function (Recipe $a, Recipe $b): int {
-                    $aCraft = ($a->isActive && $a->isCraftable()) ? 1 : 0;
-                    $bCraft = ($b->isActive && $b->isCraftable()) ? 1 : 0;
+                function (Recipe $a, Recipe $b) use ($craftabilityMap): int {
+                    $rankOf = static function (string $status): int {
+                        return match ($status) {
+                            'direct'    => 0,
+                            'precursor' => 1,
+                            'missing'   => 2,
+                            default     => 3,
+                        };
+                    };
 
-                    return ($bCraft <=> $aCraft)
+                    $aRank = $rankOf($craftabilityMap[$a->id]['status'] ?? 'missing');
+                    $bRank = $rankOf($craftabilityMap[$b->id]['status'] ?? 'missing');
+
+                    return ($aRank <=> $bRank)
                         ?: $this->smartSearch->compareNatural($a->name, $b->name);
                 }
             );
@@ -93,6 +119,8 @@ final class RecipeController
             'csrfToken'         => $this->session->getCsrfToken(),
             'recipes'           => $recipes,
             'craftableTotal'    => $craftableTotal,
+            'precursorTotal'    => $precursorTotal,
+            'craftabilityMap'   => $craftabilityMap,
             'recipeTypeOptions' => RecipeType::options(),
             'stations'          => $stations,
             'filters'           => [
@@ -719,12 +747,17 @@ final class RecipeController
         $maxCraftable = $recipe->isActive ? $recipe->maxCraftable() : 0;
         $plan = $this->craftingService->buildConsumptionPlan($recipe, $batches);
 
+        $allActiveRecipes = $this->recipeRepository->findAll(false, null, null, true);
+        $analysisMap = $this->craftabilityService->analyze($allActiveRecipes, [$recipe]);
+        $craftability = $analysisMap[$recipe->id] ?? null;
+
         $this->view->renderResponse('recipes/show', [
             'pageTitle'            => 'Rezept: ' . $recipe->name,
             'flash'                => $this->session->consumeFlash(),
             'csrfToken'            => $this->session->getCsrfToken(),
             'recipe'               => $recipe,
             'maxCraftable'         => $maxCraftable,
+            'craftability'         => $craftability,
             'batches'              => $batches,
             'plan'                 => $plan,
             'submittedAllocations' => $submittedAllocations,
@@ -795,12 +828,13 @@ final class RecipeController
     }
 
     /**
-     * @return 'all'|'craftable'|'missing'
+     * @return 'all'|'craftable'|'precursor'|'missing'
      */
     private function normalizeStatusFilter(string $status): string
     {
         return match (strtolower(trim($status))) {
             'craftable' => 'craftable',
+            'precursor' => 'precursor',
             'missing'   => 'missing',
             default     => 'all',
         };

@@ -1215,3 +1215,17 @@ textarea.form-control {
 .modal-dialog [hidden] {
     display: none;
 }
+
+/* ==========================================================================
+   v0.7.0: Mehrstufige Vorstufen-Prüfung (gelbe Zutaten-Chips)
+   ========================================================================== */
+
+.ingredient-pill--craftable {
+    color: var(--warning-text);
+    background-color: var(--warning-bg);
+    border-color: var(--warning-border);
+}
+
+.ingredient-pill--craftable:hover {
+    color: var(--warning-text);
+}

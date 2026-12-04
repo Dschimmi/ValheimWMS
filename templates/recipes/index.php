@@ -9,13 +9,27 @@ declare(strict_types=1);
  * @var string $csrfToken
  * @var list<\ValheimWms\Model\Recipe> $recipes
  * @var int $craftableTotal
+ * @var int $precursorTotal
+ * @var array<int, array{
+ *     directMax: int,
+ *     withPrecursorsMax: int,
+ *     status: 'direct'|'precursor'|'missing'|'inactive',
+ *     ingredients: array<int, array{
+ *         status: 'ok'|'craftable'|'missing',
+ *         directQty: int,
+ *         missingDirectQty: int,
+ *         craftableQty: int,
+ *         producerRecipeId: ?int,
+ *         producerRecipeName: ?string
+ *     }>
+ * }> $craftabilityMap
  * @var array<string, string> $recipeTypeOptions
  * @var list<array{id: int, name: string}> $stations
  * @var array{
  *     q: string,
  *     type: string,
  *     station_id: ?int,
- *     status: 'all'|'craftable'|'missing',
+ *     status: 'all'|'craftable'|'precursor'|'missing',
  *     inactive: bool
  * } $filters
  */
@@ -62,7 +76,8 @@ $buildRecipesUrl = static function (array $overrides = []) use ($view, $filters)
         <h1 id="recipes-heading">Rezepte &amp; Crafting</h1>
         <p class="page-subtitle">
             <?= $view->e($countLabel) ?> angezeigt ·
-            <strong><?= $view->e(number_format($craftableTotal, 0, ',', '.')) ?></strong> sofort herstellbar
+            <strong><?= $view->e(number_format($craftableTotal, 0, ',', '.')) ?></strong> sofort herstellbar ·
+            <strong><?= $view->e(number_format($precursorTotal, 0, ',', '.')) ?></strong> mit Vorstufen
         </p>
     </div>
     <div>
@@ -188,6 +203,13 @@ $buildRecipesUrl = static function (array $overrides = []) use ($view, $filters)
                     Sofort herstellbar (<?= $view->e($craftableTotal) ?>)
                 </a>
                 <a
+                    class="mode-tab<?= $filters['status'] === 'precursor' ? ' is-active' : '' ?>"
+                    href="<?= $view->e($buildRecipesUrl(['status' => 'precursor'])) ?>"
+                    <?= $filters['status'] === 'precursor' ? 'aria-current="page"' : '' ?>
+                >
+                    Mit Vorstufen (<?= $view->e($precursorTotal) ?>)
+                </a>
+                <a
                     class="mode-tab<?= $filters['status'] === 'missing' ? ' is-active' : '' ?>"
                     href="<?= $view->e($buildRecipesUrl(['status' => 'missing'])) ?>"
                     <?= $filters['status'] === 'missing' ? 'aria-current="page"' : '' ?>
@@ -226,7 +248,11 @@ $buildRecipesUrl = static function (array $overrides = []) use ($view, $filters)
                     <tbody>
                         <?php foreach ($recipes as $recipe): ?>
                             <?php
-                            $maxCraftable = $recipe->isActive ? $recipe->maxCraftable() : 0;
+                            $analysis = $craftabilityMap[$recipe->id] ?? null;
+                            $maxCraftable = $analysis['directMax'] ?? ($recipe->isActive ? $recipe->maxCraftable() : 0);
+                            $withPrecursorsMax = $analysis['withPrecursorsMax'] ?? $maxCraftable;
+                            $recipeStatus = $analysis['status']
+                                ?? ($recipe->isActive ? ($maxCraftable > 0 ? 'direct' : 'missing') : 'inactive');
                             $outputLabel = $recipe->outputDisplay();
                             ?>
                             <tr class="<?= $recipe->isActive ? '' : 'is-inactive' ?>">
@@ -266,11 +292,42 @@ $buildRecipesUrl = static function (array $overrides = []) use ($view, $filters)
                                     <?php else: ?>
                                         <div class="ingredient-pill-list">
                                             <?php foreach ($recipe->ingredients as $ing): ?>
-                                                <?php $ingOk = $ing->itemIsActive && $ing->isSatisfied(1); ?>
+                                                <?php
+                                                $ingInfo = $analysis['ingredients'][$ing->itemId] ?? null;
+                                                $ingStatus = $ingInfo['status']
+                                                    ?? (($ing->itemIsActive && $ing->isSatisfied(1)) ? 'ok' : 'missing');
+
+                                                $pillClass = match ($ingStatus) {
+                                                    'ok'        => 'ingredient-pill--ok',
+                                                    'craftable' => 'ingredient-pill--craftable',
+                                                    default     => 'ingredient-pill--missing',
+                                                };
+
+                                                if (
+                                                    $ingStatus === 'craftable'
+                                                    && isset($ingInfo['producerRecipeId'])
+                                                    && $ingInfo['producerRecipeId'] !== null
+                                                ) {
+                                                    $pillHref = $view->url('/recipes/' . $ingInfo['producerRecipeId']);
+                                                    $pillTitle = sprintf(
+                                                        '%s auf Lager – aber %s× über Rezept „%s“ herstellbar (Klick öffnet Vorstufe)',
+                                                        number_format($ing->availableQty, 0, ',', '.'),
+                                                        number_format($ingInfo['craftableQty'], 0, ',', '.'),
+                                                        $ingInfo['producerRecipeName'] ?? 'Vorstufe'
+                                                    );
+                                                } else {
+                                                    $pillHref = $view->url('/items/' . $ing->itemId);
+                                                    $locInfo = $ing->locationsSummary(2);
+                                                    $pillTitle = 'Vorhanden: '
+                                                        . number_format($ing->availableQty, 0, ',', '.')
+                                                        . ' Stk.'
+                                                        . ($locInfo !== '' ? ' (' . $locInfo . ')' : '');
+                                                }
+                                                ?>
                                                 <a
-                                                    class="ingredient-pill <?= $ingOk ? 'ingredient-pill--ok' : 'ingredient-pill--missing' ?>"
-                                                    href="<?= $view->e($view->url('/items/' . $ing->itemId)) ?>"
-                                                    title="Vorhanden: <?= $view->e(number_format($ing->availableQty, 0, ',', '.')) ?> Stk.<?= $ing->locationsSummary(2) !== '' ? ' (' . $view->e($ing->locationsSummary(2)) . ')' : '' ?>"
+                                                    class="ingredient-pill <?= $view->e($pillClass) ?>"
+                                                    href="<?= $view->e($pillHref) ?>"
+                                                    title="<?= $view->e($pillTitle) ?>"
                                                 >
                                                     <?= $view->e($ing->requiredQty) ?>× <?= $view->e($ing->itemName) ?>
                                                 </a>
@@ -281,10 +338,20 @@ $buildRecipesUrl = static function (array $overrides = []) use ($view, $filters)
                                 <td class="text-right text-nowrap">
                                     <?php if (!$recipe->isActive): ?>
                                         <span class="badge badge--neutral">Inaktiv</span>
-                                    <?php elseif ($maxCraftable > 0): ?>
+                                    <?php elseif ($recipeStatus === 'direct'): ?>
                                         <span class="badge badge--success">
                                             <?= $view->e(number_format($maxCraftable, 0, ',', '.')) ?>× machbar
                                         </span>
+                                    <?php elseif ($recipeStatus === 'precursor'): ?>
+                                        <span class="badge badge--warning">
+                                            <?= $view->e(number_format($withPrecursorsMax, 0, ',', '.')) ?>× (mit Vorstufe)
+                                        </span>
+                                        <?php $missingText = $recipe->missingSummary(1, 2); ?>
+                                        <?php if ($missingText !== ''): ?>
+                                            <div class="table-cell-sub text-muted">
+                                                Vorstufe: <?= $view->e($missingText) ?>
+                                            </div>
+                                        <?php endif; ?>
                                     <?php else: ?>
                                         <span class="badge badge--error">Fehlt Material</span>
                                         <?php $missingText = $recipe->missingSummary(1, 2); ?>

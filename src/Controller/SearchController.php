@@ -11,6 +11,7 @@ use ValheimWms\Model\Recipe;
 use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Repository\ItemRepository;
 use ValheimWms\Repository\RecipeRepository;
+use ValheimWms\Service\RecipeCraftabilityService;
 use ValheimWms\Service\SmartSearchService;
 
 /**
@@ -25,6 +26,7 @@ final class SearchController
         private readonly ChestRepository $chestRepository,
         private readonly ItemRepository $itemRepository,
         private readonly RecipeRepository $recipeRepository,
+        private readonly RecipeCraftabilityService $craftabilityService,
         private readonly SmartSearchService $smartSearch,
         private readonly View $view
     ) {
@@ -80,11 +82,14 @@ final class SearchController
             ];
         }
 
-        foreach ($this->recipeRepository->findAll(false, null, null, true) as $recipe) {
+        $activeRecipes = $this->recipeRepository->findAll(false, null, null, true);
+        $craftabilityMap = $this->craftabilityService->analyze($activeRecipes);
+
+        foreach ($activeRecipes as $recipe) {
             $candidates[] = [
                 'primary'   => $recipe->name,
                 'secondary' => $recipe->searchableSecondaryTexts(),
-                'payload'   => $this->formatRecipeResult($recipe),
+                'payload'   => $this->formatRecipeResult($recipe, $craftabilityMap[$recipe->id] ?? null),
             ];
         }
 
@@ -189,9 +194,14 @@ final class SearchController
             $limit
         );
 
+        $activeRecipes = $includeInactive
+            ? array_values(array_filter($recipes, static fn (Recipe $r): bool => $r->isActive))
+            : $recipes;
+        $craftabilityMap = $this->craftabilityService->analyze($activeRecipes, $ranked);
+
         $results = [];
         foreach ($ranked as $recipe) {
-            $results[] = $this->formatRecipeResult($recipe);
+            $results[] = $this->formatRecipeResult($recipe, $craftabilityMap[$recipe->id] ?? null);
         }
 
         $this->sendJson([
@@ -268,8 +278,14 @@ final class SearchController
     }
 
     /**
-     * Formatiert ein Rezept inklusive Herstellbarkeits-Status für das Such-Dropdown-Schema.
+     * Formatiert ein Rezept inklusive mehrstufigem Herstellbarkeits-Status für das Such-Dropdown-Schema.
      *
+     * @param array{
+     *     directMax: int,
+     *     withPrecursorsMax: int,
+     *     status: 'direct'|'precursor'|'missing'|'inactive',
+     *     ingredients: array<int, mixed>
+     * }|null $craftability
      * @return array{
      *     id: int,
      *     type: string,
@@ -280,14 +296,17 @@ final class SearchController
      *     url: string
      * }
      */
-    private function formatRecipeResult(Recipe $recipe): array
+    private function formatRecipeResult(Recipe $recipe, ?array $craftability = null): array
     {
-        $maxCraftable = $recipe->isActive ? $recipe->maxCraftable() : 0;
+        $directMax = $craftability['directMax'] ?? ($recipe->isActive ? $recipe->maxCraftable() : 0);
+        $withPrecursorsMax = $craftability['withPrecursorsMax'] ?? $directMax;
 
         if (!$recipe->isActive) {
             $meta = 'Inaktiv';
-        } elseif ($maxCraftable > 0) {
-            $meta = number_format($maxCraftable, 0, ',', '.') . '× machbar';
+        } elseif ($directMax > 0) {
+            $meta = number_format($directMax, 0, ',', '.') . '× machbar';
+        } elseif ($withPrecursorsMax > 0) {
+            $meta = number_format($withPrecursorsMax, 0, ',', '.') . '× (Vorstufe)';
         } else {
             $meta = 'Fehlt Material';
         }
