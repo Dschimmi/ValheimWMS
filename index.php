@@ -12,12 +12,14 @@ declare(strict_types=1);
 use ValheimWms\Controller\BookingController;
 use ValheimWms\Controller\ChestController;
 use ValheimWms\Controller\DashboardController;
+use ValheimWms\Controller\ImportController;
 use ValheimWms\Controller\InventoryController;
 use ValheimWms\Controller\ItemController;
 use ValheimWms\Controller\RecipeController;
 use ValheimWms\Controller\SearchController;
 use ValheimWms\Core\Autoloader;
 use ValheimWms\Core\Database;
+use ValheimWms\Core\HttpClient;
 use ValheimWms\Core\Router;
 use ValheimWms\Core\Session;
 use ValheimWms\Core\View;
@@ -26,7 +28,9 @@ use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Repository\ItemRepository;
 use ValheimWms\Repository\RecipeRepository;
 use ValheimWms\Service\CraftingService;
+use ValheimWms\Service\ExternalDataParser;
 use ValheimWms\Service\InventoryService;
+use ValheimWms\Service\MasterDataImportService;
 use ValheimWms\Service\RecipeCraftabilityService;
 use ValheimWms\Service\SmartSearchService;
 
@@ -161,6 +165,17 @@ $inventoryController = new InventoryController(
     $view
 );
 
+$httpClient = new HttpClient();
+$externalDataParser = new ExternalDataParser();
+$importService = new MasterDataImportService(
+    $httpClient,
+    $externalDataParser,
+    $itemRepository,
+    $recipeRepository,
+    __DIR__ . '/logs/import_cache.json'
+);
+$importController = new ImportController($importService, $session, $view);
+
 // Dashboard
 $router->get('/', static function () use ($dashboardController): void {
     $dashboardController->index();
@@ -278,6 +293,17 @@ $router->post('/recipes/{id}/edit', static function (array $params) use ($recipe
 });
 $router->post('/recipes/{id}/toggle', static function (array $params) use ($recipeController): void {
     $recipeController->toggleActive($params);
+});
+
+// Stammdaten-Importer (ADR-0005)
+$router->get('/import', static function () use ($importController): void {
+    $importController->index();
+});
+$router->post('/import/fetch', static function () use ($importController): void {
+    $importController->fetch();
+});
+$router->post('/import/apply', static function () use ($importController): void {
+    $importController->apply();
 });
 
 // 7. Anfrage ausführen

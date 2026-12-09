@@ -25,6 +25,7 @@ $navItems = [
     ['label' => 'Buchungen', 'path' => '/bookings',  'enabled' => true, 'milestone' => 'v0.3.0'],
     ['label' => 'Inventur',  'path' => '/inventory', 'enabled' => true, 'milestone' => 'v0.3.0'],
     ['label' => 'Rezepte',   'path' => '/recipes',   'enabled' => true, 'milestone' => 'v0.4.0'],
+    ['label' => 'Import',    'path' => '/import',    'enabled' => true,  'milestone' => 'v0.7.0'],
 ];
 ?>
 <!DOCTYPE html>
@@ -37,6 +38,7 @@ $navItems = [
     <script src="<?= $view->e($view->asset('js/smart-search.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/inventory.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/recipes.js')) ?>" defer></script>
+    <script src="<?= $view->e($view->asset('js/import.js')) ?>" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Zum Hauptinhalt springen</a>
