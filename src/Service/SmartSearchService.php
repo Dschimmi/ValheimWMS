@@ -79,6 +79,8 @@ final class SmartSearchService
             return ($limit !== null && $limit > 0) ? array_slice($result, 0, $limit) : $result;
         }
 
+        $queryContext = $this->prepareQuery($trimmedQuery);
+
         /** @var list<array{
          *     item: T,
          *     primaryText: string,
@@ -91,9 +93,13 @@ final class SmartSearchService
          */
         $scored = [];
 
+        /** @var list<array{item: T, primaryText: string}> $unmatched */
+        $unmatched = [];
+
+        // Phase 1 (C-Speed): Nur direkte & kompakte Treffer (Tier 0–7), 0× Damerau-Levenshtein
         foreach ($items as $item) {
             $primaryText = $primaryTextExtractor($item);
-            $bestMatch = $this->evaluateMatch($primaryText, $trimmedQuery);
+            $bestMatch = $this->evaluateMatchPrepared($primaryText, $queryContext, false);
             $fieldPriority = 0;
 
             if ($bestMatch === null && $secondaryTextExtractor !== null) {
@@ -103,7 +109,7 @@ final class SmartSearchService
                         continue;
                     }
 
-                    $candidateMatch = $this->evaluateMatch($secondaryText, $trimmedQuery);
+                    $candidateMatch = $this->evaluateMatchPrepared($secondaryText, $queryContext, false);
                     if ($candidateMatch === null) {
                         continue;
                     }
@@ -115,6 +121,10 @@ final class SmartSearchService
             }
 
             if ($bestMatch === null) {
+                $unmatched[] = [
+                    'item'        => $item,
+                    'primaryText' => $primaryText,
+                ];
                 continue;
             }
 
@@ -127,6 +137,57 @@ final class SmartSearchService
                 'caseDiff'      => $bestMatch['caseDiff'],
                 'position'      => $bestMatch['position'],
             ];
+        }
+
+        // Phase 2 (Fuzzy Fallback): Nur ausführen, wenn Phase 1 leer blieb (Tippfehler-Toleranz)
+        if ($scored === [] && $queryContext['len'] >= 3) {
+            foreach ($unmatched as $entry) {
+                $fuzzyMatch = $this->evaluateFuzzyOnly($entry['primaryText'], $queryContext);
+                if ($fuzzyMatch !== null) {
+                    $scored[] = [
+                        'item'          => $entry['item'],
+                        'primaryText'   => $entry['primaryText'],
+                        'fieldPriority' => 0,
+                        'tier'          => $fuzzyMatch['tier'],
+                        'distance'      => $fuzzyMatch['distance'],
+                        'caseDiff'      => $fuzzyMatch['caseDiff'],
+                        'position'      => $fuzzyMatch['position'],
+                    ];
+                }
+            }
+
+            // Sekundärfelder (z. B. englischer Name) nur fuzzy prüfen, falls auch Primärnamen 0 Treffer hatten
+            if ($scored === [] && $secondaryTextExtractor !== null) {
+                foreach ($unmatched as $entry) {
+                    $bestFuzzy = null;
+                    foreach ($secondaryTextExtractor($entry['item']) as $secondaryText) {
+                        if ($secondaryText === null || trim($secondaryText) === '') {
+                            continue;
+                        }
+
+                        $candidateFuzzy = $this->evaluateFuzzyOnly($secondaryText, $queryContext);
+                        if ($candidateFuzzy === null) {
+                            continue;
+                        }
+
+                        if ($bestFuzzy === null || $this->compareScores($candidateFuzzy, $bestFuzzy) < 0) {
+                            $bestFuzzy = $candidateFuzzy;
+                        }
+                    }
+
+                    if ($bestFuzzy !== null) {
+                        $scored[] = [
+                            'item'          => $entry['item'],
+                            'primaryText'   => $entry['primaryText'],
+                            'fieldPriority' => 1,
+                            'tier'          => $bestFuzzy['tier'],
+                            'distance'      => $bestFuzzy['distance'],
+                            'caseDiff'      => $bestFuzzy['caseDiff'],
+                            'position'      => $bestFuzzy['position'],
+                        ];
+                    }
+                }
+            }
         }
 
         usort(
@@ -151,17 +212,54 @@ final class SmartSearchService
      *
      * @return array{tier: int, distance: int, caseDiff: int, position: int}|null
      */
-    public function evaluateMatch(string $candidate, string $query): ?array
+    public function evaluateMatch(string $candidate, string $query, bool $allowFuzzy = true): ?array
+    {
+        $queryTrimmed = trim($query);
+        if ($queryTrimmed === '') {
+            return null;
+        }
+
+        return $this->evaluateMatchPrepared($candidate, $this->prepareQuery($queryTrimmed), $allowFuzzy);
+    }
+
+    /**
+     * Bereitet alle Suchbegriff-Derivate einmalig pro Suchvorgang vor.
+     *
+     * @return array{
+     *     trimmed: string,
+     *     lower: string,
+     *     len: int,
+     *     compact: string,
+     *     compactLen: int
+     * }
+     */
+    private function prepareQuery(string $trimmedQuery): array
+    {
+        $lower = mb_strtolower($trimmedQuery, 'UTF-8');
+        $compact = $this->stripSeparators($lower);
+
+        return [
+            'trimmed'    => $trimmedQuery,
+            'lower'      => $lower,
+            'len'        => mb_strlen($lower, 'UTF-8'),
+            'compact'    => $compact,
+            'compactLen' => mb_strlen($compact, 'UTF-8'),
+        ];
+    }
+
+    /**
+     * @param array{trimmed: string, lower: string, len: int, compact: string, compactLen: int} $q
+     * @return array{tier: int, distance: int, caseDiff: int, position: int}|null
+     */
+    private function evaluateMatchPrepared(string $candidate, array $q, bool $allowFuzzy): ?array
     {
         $candidateTrimmed = trim($candidate);
-        $queryTrimmed = trim($query);
-
-        if ($candidateTrimmed === '' || $queryTrimmed === '') {
+        if ($candidateTrimmed === '' || $q['trimmed'] === '') {
             return null;
         }
 
         // Tier 0: Exakter Treffer (case-sensitive)
-        if ($candidateTrimmed === $queryTrimmed) {
+        if ($candidateTrimmed === $q['trimmed']) {
             return [
                 'tier'     => self::TIER_EXACT_SENSITIVE,
                 'distance' => 0,
@@ -171,59 +269,53 @@ final class SmartSearchService
         }
 
         $candidateLower = mb_strtolower($candidateTrimmed, 'UTF-8');
-        $queryLower = mb_strtolower($queryTrimmed, 'UTF-8');
-
-        $candidateLen = mb_strlen($candidateLower, 'UTF-8');
-        $queryLen = mb_strlen($queryLower, 'UTF-8');
 
         // Tier 1: Exakter Treffer (case-insensitive)
-        if ($candidateLower === $queryLower) {
+        if ($candidateLower === $q['lower']) {
             return [
                 'tier'     => self::TIER_EXACT_INSENSITIVE,
                 'distance' => 0,
-                'caseDiff' => $this->countCaseDifferences($candidateTrimmed, $queryTrimmed),
+                'caseDiff' => $this->countCaseDifferences($candidateTrimmed, $q['trimmed']),
                 'position' => 0,
             ];
         }
 
         // Tier 2: Präfix-Treffer direkt am Namensanfang
-        if (str_starts_with($candidateLower, $queryLower)) {
-            $matchedSlice = mb_substr($candidateTrimmed, 0, $queryLen, 'UTF-8');
+        if (str_starts_with($candidateLower, $q['lower'])) {
+            $candidateLen = mb_strlen($candidateLower, 'UTF-8');
+            $matchedSlice = mb_substr($candidateTrimmed, 0, $q['len'], 'UTF-8');
 
             return [
                 'tier'     => self::TIER_PREFIX,
-                'distance' => max(0, $candidateLen - $queryLen),
-                'caseDiff' => $this->countCaseDifferences($matchedSlice, $queryTrimmed),
+                'distance' => max(0, $candidateLen - $q['len']),
+                'caseDiff' => $this->countCaseDifferences($matchedSlice, $q['trimmed']),
                 'position' => 0,
             ];
         }
 
         // Direkten Teilstring prüfen (Wortanfang nach Trennzeichen vs. Infix)
-        $substringMatch = $this->findBestSubstringPosition($candidateLower, $queryLower);
+        $substringMatch = $this->findBestSubstringPosition($candidateLower, $q['lower']);
 
         // Tier 3: Wortanfang nach Trennzeichen (z. B. "Grauzwergen-Augen" bei "auge")
         if ($substringMatch !== null && $substringMatch['isWordStart']) {
+            $candidateLen = mb_strlen($candidateLower, 'UTF-8');
             $pos = $substringMatch['position'];
-            $matchedSlice = mb_substr($candidateTrimmed, $pos, $queryLen, 'UTF-8');
+            $matchedSlice = mb_substr($candidateTrimmed, $pos, $q['len'], 'UTF-8');
 
             return [
                 'tier'     => self::TIER_WORD_START,
-                'distance' => max(0, $candidateLen - $queryLen),
-                'caseDiff' => $this->countCaseDifferences($matchedSlice, $queryTrimmed),
+                'distance' => max(0, $candidateLen - $q['len']),
+                'caseDiff' => $this->countCaseDifferences($matchedSlice, $q['trimmed']),
                 'position' => $pos,
             ];
         }
 
         // Kompakt-Normalisierung ohne Trennzeichen (z. B. "3-2-2" -> "322", "KUE-01" -> "kue01")
         $compactCandidate = $this->stripSeparators($candidateLower);
-        $compactQuery = $this->stripSeparators($queryLower);
 
-        if ($compactCandidate !== '' && $compactQuery !== '') {
-            $compactCandidateLen = mb_strlen($compactCandidate, 'UTF-8');
-            $compactQueryLen = mb_strlen($compactQuery, 'UTF-8');
-
+        if ($compactCandidate !== '' && $q['compact'] !== '') {
             // Tier 4: Exakter Kompakt-Treffer (z. B. "322" -> "3-2-2")
-            if ($compactCandidate === $compactQuery) {
+            if ($compactCandidate === $q['compact']) {
                 return [
                     'tier'     => self::TIER_COMPACT_EXACT,
                     'distance' => 0,
@@ -233,10 +325,12 @@ final class SmartSearchService
             }
 
             // Tier 5: Präfix-Kompakt-Treffer (z. B. "32" -> "3-2-2", "322" -> "3-2-20")
-            if (str_starts_with($compactCandidate, $compactQuery)) {
+            if (str_starts_with($compactCandidate, $q['compact'])) {
+                $compactCandidateLen = mb_strlen($compactCandidate, 'UTF-8');
+
                 return [
                     'tier'     => self::TIER_COMPACT_PREFIX,
-                    'distance' => max(0, $compactCandidateLen - $compactQueryLen),
+                    'distance' => max(0, $compactCandidateLen - $q['compactLen']),
                     'caseDiff' => 0,
                     'position' => 0,
                 ];
@@ -245,35 +339,57 @@ final class SmartSearchService
 
         // Tier 6: Direkter Infix-Treffer mitten im Wort
         if ($substringMatch !== null) {
+            $candidateLen = mb_strlen($candidateLower, 'UTF-8');
             $pos = $substringMatch['position'];
-            $matchedSlice = mb_substr($candidateTrimmed, $pos, $queryLen, 'UTF-8');
+            $matchedSlice = mb_substr($candidateTrimmed, $pos, $q['len'], 'UTF-8');
 
             return [
                 'tier'     => self::TIER_INFIX,
-                'distance' => max(0, $candidateLen - $queryLen),
-                'caseDiff' => $this->countCaseDifferences($matchedSlice, $queryTrimmed),
+                'distance' => max(0, $candidateLen - $q['len']),
+                'caseDiff' => $this->countCaseDifferences($matchedSlice, $q['trimmed']),
                 'position' => $pos,
             ];
         }
 
         // Tier 7: Kompakt-Infix-Treffer (z. B. "22" -> "1-3-2-2")
-        if ($compactCandidate !== '' && $compactQuery !== '') {
-            $compactPos = mb_strpos($compactCandidate, $compactQuery, 0, 'UTF-8');
+        if ($compactCandidate !== '' && $q['compact'] !== '') {
+            $compactPos = mb_strpos($compactCandidate, $q['compact'], 0, 'UTF-8');
             if ($compactPos !== false) {
                 $compactCandidateLen = mb_strlen($compactCandidate, 'UTF-8');
-                $compactQueryLen = mb_strlen($compactQuery, 'UTF-8');
 
                 return [
                     'tier'     => self::TIER_COMPACT_INFIX,
-                    'distance' => max(0, $compactCandidateLen - $compactQueryLen),
+                    'distance' => max(0, $compactCandidateLen - $q['compactLen']),
                     'caseDiff' => 0,
                     'position' => $compactPos,
                 ];
             }
         }
 
-        // Tier 8: Tippfehler-Toleranz (Damerau-Levenshtein ab 3 Zeichen)
-        return $this->evaluateFuzzyMatch($candidateLower, $compactCandidate, $queryLower, $compactQuery);
+        if (!$allowFuzzy) {
+            return null;
+        }
+
+        return $this->evaluateFuzzyMatch($candidateLower, $compactCandidate, $q['lower'], $q['compact']);
+    }
+
+    /**
+     * Führt ausschließlich die Fuzzy-Prüfung (Tier 8) für Phase 2 aus.
+     *
+     * @param array{trimmed: string, lower: string, len: int, compact: string, compactLen: int} $q
+     * @return array{tier: int, distance: int, caseDiff: int, position: int}|null
+     */
+    private function evaluateFuzzyOnly(string $candidate, array $q): ?array
+    {
+        $candidateTrimmed = trim($candidate);
+        if ($candidateTrimmed === '' || $q['len'] < 3) {
+            return null;
+        }
+
+        $candidateLower = mb_strtolower($candidateTrimmed, 'UTF-8');
+        $compactCandidate = $this->stripSeparators($candidateLower);
+
+        return $this->evaluateFuzzyMatch($candidateLower, $compactCandidate, $q['lower'], $q['compact']);
     }
 
     /**

@@ -338,7 +338,9 @@ final class BookingController
         $filterTypeRaw = isset($_GET['type']) && is_string($_GET['type']) ? trim($_GET['type']) : '';
         $filterType = $filterTypeRaw !== '' ? BookingType::tryFromInput($filterTypeRaw) : null;
         $filterChestId = $this->parsePositiveInt($_GET['filter_chest_id'] ?? null);
-        $filterItemId = $this->parsePositiveInt($_GET['filter_item_id'] ?? null);
+        $filterItemId = array_key_exists('filter_item_id', $_GET)
+            ? $this->parsePositiveInt($_GET['filter_item_id'])
+            : $this->parsePositiveInt($formData['item_id']);
 
         $totalEntries = $this->bookingRepository->countJournal($filterType, $filterChestId, $filterItemId);
         $totalPages = max(1, (int) ceil($totalEntries / self::PAGE_SIZE));

@@ -583,11 +583,46 @@
             if (event.key === 'Enter' && isOpen()) {
                 event.preventDefault();
 
+                // 1. Explizit per Pfeiltaste markierte Option immer direkt ausführen
                 if (activeIndex >= 0 && currentResults[activeIndex]) {
                     selectResult(currentResults[activeIndex]);
-                } else if (activeIndex === currentResults.length && quickCreateQuery !== null) {
+                    return;
+                }
+
+                if (activeIndex === currentResults.length && quickCreateQuery !== null) {
                     triggerQuickCreate(quickCreateQuery);
-                } else if (currentResults.length > 0) {
+                    return;
+                }
+
+                // 2. Listenfilter ohne Auswahl: Suchbegriff unverändert belassen und komplette Trefferliste laden
+                if (mode === 'filter') {
+                    closeList();
+                    if (input.form) {
+                        input.form.submit();
+                    }
+                    return;
+                }
+
+                // 3. Globale Header-Suche ohne Auswahl: bei mehreren Treffern desselben Typs in die gefilterte Liste springen
+                if (mode === 'navigate' && currentResults.length > 0) {
+                    const topResult = currentResults[0];
+                    const sameTypeCount = currentResults.filter((r) => r.type === topResult.type).length;
+
+                    if (sameTypeCount > 1 && topResult.url) {
+                        const listBaseUrl = topResult.url.replace(/\/\d+(?:\/.*)?$/, '');
+                        const targetUrl = new URL(listBaseUrl, window.location.origin);
+                        targetUrl.searchParams.set('q', input.value.trim());
+                        closeList();
+                        window.location.assign(targetUrl.toString());
+                        return;
+                    }
+
+                    selectResult(topResult);
+                    return;
+                }
+
+                // 4. Schreib-Formulare (mode="select"): niemals äußeres Formular absenden
+                if (currentResults.length > 0) {
                     selectResult(currentResults[0]);
                 } else if (quickCreateQuery !== null) {
                     triggerQuickCreate(quickCreateQuery);

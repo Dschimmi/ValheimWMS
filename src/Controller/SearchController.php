@@ -51,45 +51,40 @@ final class SearchController
         }
 
         /** @var list<array{
+         *     kind: 'item'|'chest'|'recipe',
+         *     object: Item|Chest|Recipe,
          *     primary: string,
-         *     secondary: list<?string>,
-         *     payload: array{
-         *         id: int,
-         *         type: string,
-         *         typeLabel: string,
-         *         label: string,
-         *         sublabel: string,
-         *         meta: string,
-         *         url: string
-         *     }
+         *     secondary: list<?string>
          * }> $candidates
          */
         $candidates = [];
 
-        foreach ($this->itemRepository->findAll(false, null, true) as $item) {
+        // Items ohne Fundort-Batch laden (Fundorte erst für die Top-Treffer nachladen)
+        foreach ($this->itemRepository->findAll(false, null, false) as $item) {
             $candidates[] = [
+                'kind'      => 'item',
+                'object'    => $item,
                 'primary'   => $item->name,
                 'secondary' => $item->searchableSecondaryTexts(),
-                'payload'   => $this->formatItemResult($item),
             ];
         }
 
         foreach ($this->chestRepository->findAll(false) as $chest) {
             $candidates[] = [
+                'kind'      => 'chest',
+                'object'    => $chest,
                 'primary'   => $chest->name,
                 'secondary' => $chest->searchableSecondaryTexts(),
-                'payload'   => $this->formatChestResult($chest),
             ];
         }
 
         $activeRecipes = $this->recipeRepository->findAll(false, null, null, true);
-        $craftabilityMap = $this->craftabilityService->analyze($activeRecipes);
-
         foreach ($activeRecipes as $recipe) {
             $candidates[] = [
+                'kind'      => 'recipe',
+                'object'    => $recipe,
                 'primary'   => $recipe->name,
                 'secondary' => $recipe->searchableSecondaryTexts(),
-                'payload'   => $this->formatRecipeResult($recipe, $craftabilityMap[$recipe->id] ?? null),
             ];
         }
 
@@ -101,9 +96,32 @@ final class SearchController
             $limit
         );
 
+        // BOM-Analyse ausschließlich für die wenigen Gewinner-Rezepte ausführen
+        /** @var list<Recipe> $winningRecipes */
+        $winningRecipes = [];
+        foreach ($ranked as $entry) {
+            if ($entry['object'] instanceof Recipe) {
+                $winningRecipes[] = $entry['object'];
+            }
+        }
+
+        $craftabilityMap = $winningRecipes !== []
+            ? $this->craftabilityService->analyze($activeRecipes, $winningRecipes)
+            : [];
+
         $results = [];
         foreach ($ranked as $entry) {
-            $results[] = $entry['payload'];
+            $obj = $entry['object'];
+            if ($obj instanceof Item) {
+                $hydrated = $obj->totalQty > 0
+                    ? ($this->itemRepository->findById($obj->id, true) ?? $obj)
+                    : $obj;
+                $results[] = $this->formatItemResult($hydrated);
+            } elseif ($obj instanceof Chest) {
+                $results[] = $this->formatChestResult($obj);
+            } elseif ($obj instanceof Recipe) {
+                $results[] = $this->formatRecipeResult($obj, $craftabilityMap[$obj->id] ?? null);
+            }
         }
 
         $this->sendJson([
@@ -154,7 +172,7 @@ final class SearchController
         $limit = $this->parseLimit($_GET['limit'] ?? null);
         $includeInactive = ((string) ($_GET['include_inactive'] ?? '0')) === '1';
 
-        $items = $this->itemRepository->findAll($includeInactive, null, true);
+        $items = $this->itemRepository->findAll($includeInactive, null, false);
         $ranked = $this->smartSearch->rank(
             $items,
             $query,
@@ -165,7 +183,10 @@ final class SearchController
 
         $results = [];
         foreach ($ranked as $item) {
-            $results[] = $this->formatItemResult($item);
+            $hydrated = $item->totalQty > 0
+                ? ($this->itemRepository->findById($item->id, true) ?? $item)
+                : $item;
+            $results[] = $this->formatItemResult($hydrated);
         }
 
         $this->sendJson([

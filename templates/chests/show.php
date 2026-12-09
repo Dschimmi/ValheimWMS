@@ -202,6 +202,12 @@ $subtitle = implode(' · ', $subtitleParts);
                                         <div class="row-actions row-actions--end">
                                             <a
                                                 class="btn btn--secondary btn--sm"
+                                                href="<?= $view->e($view->url('/bookings') . '?mode=receipt&chest_id=' . $chest->id . '&item_id=' . $row['itemId']) ?>"
+                                            >
+                                                + Zugang
+                                            </a>
+                                            <a
+                                                class="btn btn--secondary btn--sm"
                                                 href="<?= $view->e($view->url('/bookings') . '?mode=issue&chest_id=' . $chest->id . '&item_id=' . $row['itemId']) ?>"
                                             >
                                                 − Abgang

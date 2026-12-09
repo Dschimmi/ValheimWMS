@@ -191,6 +191,12 @@ $formatDateTime = static function (?string $raw): string {
                                                 </a>
                                                 <a
                                                     class="btn btn--secondary btn--sm"
+                                                    href="<?= $view->e($view->url('/bookings') . '?mode=receipt&chest_id=' . $loc['chestId'] . '&item_id=' . $item->id) ?>"
+                                                >
+                                                    + Zugang
+                                                </a>
+                                                <a
+                                                    class="btn btn--secondary btn--sm"
                                                     href="<?= $view->e($view->url('/bookings') . '?mode=issue&chest_id=' . $loc['chestId'] . '&item_id=' . $item->id) ?>"
                                                 >
                                                     − Abgang
