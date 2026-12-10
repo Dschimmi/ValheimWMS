@@ -1307,3 +1307,108 @@ textarea.form-control {
         grid-template-columns: 1fr;
     }
 }
+
+/* ==========================================================================
+   v0.7.3: Schnell-Inventur (Bereichsauswahl, Tastatur-Dialog & Einlagerung)
+   ========================================================================== */
+
+.rapid-scope-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.15rem;
+    align-items: stretch;
+}
+
+.rapid-scope-grid .card {
+    display: flex;
+    flex-direction: column;
+}
+
+.rapid-progress-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.85rem 1.25rem;
+    padding: 1rem 1.25rem;
+}
+
+.rapid-entry-grid {
+    display: grid;
+    grid-template-columns: minmax(260px, 2fr) minmax(170px, 1fr) auto;
+    gap: 0.85rem;
+    align-items: end;
+}
+
+.kbd-key {
+    display: inline-block;
+    padding: 0.08rem 0.38rem;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    background-color: var(--bg-body);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+}
+
+.putaway-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.putaway-row-form {
+    display: grid;
+    grid-template-columns: minmax(200px, 1.8fr) auto minmax(160px, auto) auto;
+    gap: 0.75rem 1rem;
+    align-items: start;
+    padding: 0.75rem 0.9rem;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+
+.putaway-row-form--custom {
+    margin-top: 0.65rem;
+    border-style: dashed;
+    border-color: var(--border-strong);
+}
+
+.putaway-row__target,
+.putaway-row__field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.putaway-row__field .inventory-qty-input {
+    margin-left: 0;
+    width: 120px;
+}
+
+.putaway-row__action {
+    display: flex;
+    align-items: flex-end;
+    padding-top: 1.45rem;
+}
+
+.putaway-corr-hint {
+    display: block;
+    font-size: 0.78rem;
+    margin-top: 0.1rem;
+    max-width: 240px;
+}
+
+@media (max-width: 960px) {
+    .rapid-scope-grid,
+    .rapid-entry-grid,
+    .putaway-row-form {
+        grid-template-columns: 1fr;
+    }
+
+    .putaway-row__action {
+        padding-top: 0;
+    }
+}

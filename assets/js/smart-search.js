@@ -580,6 +580,42 @@
                 return;
             }
 
+            if (event.key === 'Tab' && !event.shiftKey && isOpen() && mode === 'select') {
+                const hasTypedQuery = input.value.trim() !== '';
+
+                if (activeIndex >= 0 && currentResults[activeIndex]) {
+                    selectResult(currentResults[activeIndex]);
+                    if (document.activeElement !== input) {
+                        event.preventDefault();
+                    }
+                    return;
+                }
+
+                if (activeIndex === currentResults.length && quickCreateQuery !== null) {
+                    event.preventDefault();
+                    triggerQuickCreate(quickCreateQuery);
+                    return;
+                }
+
+                if (hasTypedQuery && currentResults.length > 0) {
+                    selectResult(currentResults[0]);
+                    if (document.activeElement !== input) {
+                        event.preventDefault();
+                    }
+                    return;
+                }
+
+                if (hasTypedQuery && quickCreateQuery !== null) {
+                    event.preventDefault();
+                    triggerQuickCreate(quickCreateQuery);
+                    return;
+                }
+
+                // Leeres optionales Feld ohne Auswahl: Liste nur schließen und normal weiter-tabben
+                closeList();
+                return;
+            }
+
             if (event.key === 'Enter' && isOpen()) {
                 event.preventDefault();
 

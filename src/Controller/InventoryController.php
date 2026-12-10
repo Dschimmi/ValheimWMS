@@ -12,10 +12,11 @@ use ValheimWms\Model\ItemCategory;
 use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Repository\ItemRepository;
 use ValheimWms\Service\InventoryService;
+use ValheimWms\Service\PutawaySuggestionService;
 use ValheimWms\Service\SmartSearchService;
 
 /**
- * Controller für die Kisten-Schnellinventur (`/inventory`).
+ * Controller für die Kisten-Inventur (`/inventory`) und den Schnell-Inventur-Dialog (`/inventory/rapid`).
  */
 final class InventoryController
 {
@@ -23,6 +24,7 @@ final class InventoryController
 
     public function __construct(
         private readonly InventoryService $inventoryService,
+        private readonly PutawaySuggestionService $putawayService,
         private readonly ChestRepository $chestRepository,
         private readonly ItemRepository $itemRepository,
         private readonly SmartSearchService $smartSearch,
@@ -210,6 +212,595 @@ final class InventoryController
             )
         );
         $this->redirect('/inventory?chest_id=' . $chest->id);
+    }
+
+    /**
+     * Schnell-Inventur-Dialog mit expliziter Lagerbereichs-Auswahl, Tastatur-Erfassung
+     * und Einlagerungsvorschlägen inklusive Zielkisten-Ist-Korrektur (v0.7.3).
+     *
+     * GET /inventory/rapid
+     */
+    public function rapid(): void
+    {
+        $scope = $this->normalizeRapidScope((string) ($_GET['scope'] ?? ''));
+        $location = isset($_GET['location']) && is_string($_GET['location']) ? trim($_GET['location']) : '';
+        $rawChestId = isset($_GET['chest_id']) && is_string($_GET['chest_id']) ? trim($_GET['chest_id']) : '';
+        $rawChestLabel = isset($_GET['chest_label']) && is_string($_GET['chest_label']) ? trim($_GET['chest_label']) : '';
+        $stepRaw = isset($_GET['step']) && is_string($_GET['step']) ? trim($_GET['step']) : '0';
+        $step = ctype_digit($stepRaw) ? (int) $stepRaw : 0;
+        $isDoneView = ((string) ($_GET['done'] ?? '0')) === '1';
+
+        $errors = [];
+        $queue = [];
+        $scopeLabel = '';
+
+        if ($scope !== '') {
+            $resolved = $this->buildRapidQueue($scope, $location, $rawChestId, $rawChestLabel);
+            $queue = $resolved['queue'];
+            $scopeLabel = $resolved['scopeLabel'];
+
+            if ($resolved['error'] !== null) {
+                $errors['scope'] = $resolved['error'];
+                $scope = '';
+            }
+        }
+
+        $this->renderRapidPage(
+            scope: $scope,
+            scopeLabel: $scopeLabel,
+            location: $location,
+            chestLabelInput: $rawChestLabel,
+            queue: $queue,
+            step: $step,
+            isDoneView: $isDoneView,
+            submittedRows: [],
+            zeroMissing: false,
+            referenceNote: '',
+            errors: $errors,
+            statusCode: 200
+        );
+    }
+
+    /**
+     * Verbucht die in der Schnell-Inventur erfassten Positionen atomar und zeigt anschließend
+     * die Einlagerungsvorschläge für diese Kiste an.
+     *
+     * POST /inventory/rapid
+     */
+    public function bookRapid(): void
+    {
+        $scope = $this->normalizeRapidScope((string) ($_POST['scope'] ?? ''));
+        $location = isset($_POST['location']) && is_string($_POST['location']) ? trim($_POST['location']) : '';
+        $rawChestId = isset($_POST['chest_id']) && is_string($_POST['chest_id']) ? trim($_POST['chest_id']) : '';
+        $stepRaw = isset($_POST['step']) && is_string($_POST['step']) ? trim($_POST['step']) : '0';
+        $step = ctype_digit($stepRaw) ? (int) $stepRaw : 0;
+
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->session->setFlash('error', 'Ungültiges Sicherheitstoken (CSRF). Bitte erneut absenden.');
+            $this->redirect($this->buildRapidReturnPath($scope, $location, $rawChestId, $step, false));
+            return;
+        }
+
+        $chestId = $this->parsePositiveInt($rawChestId);
+        $chest = $chestId !== null ? $this->chestRepository->findById($chestId) : null;
+        if ($chest === null || !$chest->isActive) {
+            $this->session->setFlash('error', 'Der gewählte Lagerplatz existiert nicht oder ist deaktiviert.');
+            $this->redirect('/inventory/rapid');
+            return;
+        }
+
+        $resolvedQueue = $this->buildRapidQueue(
+            $scope !== '' ? $scope : 'chest',
+            $location,
+            (string) $chest->id,
+            $chest->name
+        );
+        $queue = $resolvedQueue['queue'] !== [] ? $resolvedQueue['queue'] : [$chest];
+
+        $zeroMissing = ((string) ($_POST['zero_missing'] ?? '0')) === '1';
+        $referenceNote = trim((string) ($_POST['reference_note'] ?? ''));
+        $errors = [];
+
+        if ($referenceNote !== '' && mb_strlen($referenceNote, 'UTF-8') > 255) {
+            $errors['reference_note'] = 'Der Buchungstext darf maximal 255 Zeichen lang sein.';
+        }
+
+        /** @var array<int, string> $rawItemsMap `itemId => rawQty` */
+        $rawItemsMap = [];
+        $postedItems = $_POST['rapid_items'] ?? [];
+        if (is_array($postedItems)) {
+            foreach ($postedItems as $rawItemId => $rawQty) {
+                $itemId = $this->parsePositiveInt($rawItemId);
+                if ($itemId === null) {
+                    continue;
+                }
+                $rawItemsMap[$itemId] = is_scalar($rawQty) ? trim((string) $rawQty) : '';
+            }
+        }
+
+        // Fallback: falls bei ENTER im Mengenfeld noch eine letzte Eingabe aktiv war
+        $currItemId = trim((string) ($_POST['rapid_current_item_id'] ?? ''));
+        $currItemLabel = trim((string) ($_POST['rapid_current_item_label'] ?? ''));
+        $currQty = trim((string) ($_POST['rapid_current_qty'] ?? ''));
+
+        if ($currItemId !== '' || $currItemLabel !== '' || $currQty !== '') {
+            $extraItem = $this->resolveActiveItem($currItemId, $currItemLabel);
+            if ($extraItem === null) {
+                $errors['general'] = 'Das aktuell eingetippte Item konnte nicht zugeordnet werden. Bitte aus der Vorschlagsliste wählen.';
+            } elseif ($currQty === '' || !ctype_digit($currQty)) {
+                $errors['general'] = 'Bitte gib für das aktuell gewählte Item eine gültige Menge (ganze Zahl ab 0) ein.';
+            } else {
+                $prevQty = isset($rawItemsMap[$extraItem->id]) && ctype_digit($rawItemsMap[$extraItem->id])
+                    ? (int) $rawItemsMap[$extraItem->id]
+                    : 0;
+                $rawItemsMap[$extraItem->id] = (string) ($prevQty + (int) $currQty);
+            }
+        }
+
+        /** @var array<int, int> $validatedCounts */
+        $validatedCounts = [];
+        /** @var list<array{itemId: int, itemName: string, categoryLabel: string, quantity: string}> $submittedRows */
+        $submittedRows = [];
+
+        foreach ($rawItemsMap as $itemId => $qtyStr) {
+            $item = $this->itemRepository->findById($itemId, false);
+            if ($item === null || !$item->isActive) {
+                continue;
+            }
+
+            $submittedRows[] = [
+                'itemId'        => $item->id,
+                'itemName'      => $item->name,
+                'categoryLabel' => $item->category->label(),
+                'quantity'      => $qtyStr,
+            ];
+
+            if ($qtyStr === '' || !ctype_digit($qtyStr)) {
+                $errors['row_' . $item->id] = 'Bitte gib eine ganze Zahl ab 0 an.';
+                continue;
+            }
+
+            $qty = (int) $qtyStr;
+            if ($qty < 0 || $qty > self::MAX_QUANTITY) {
+                $errors['row_' . $item->id] = sprintf(
+                    'Menge muss zwischen 0 und %s liegen.',
+                    number_format(self::MAX_QUANTITY, 0, ',', '.')
+                );
+                continue;
+            }
+
+            $validatedCounts[$item->id] = $qty;
+        }
+
+        // Optional: Vollinventur setzt nicht erfasste Altbestände dieser Kiste automatisch auf 0
+        if ($errors === [] && $zeroMissing) {
+            foreach ($this->chestRepository->findStockItemsByChestId($chest->id) as $existingStock) {
+                if (!isset($validatedCounts[$existingStock['itemId']])) {
+                    $validatedCounts[$existingStock['itemId']] = 0;
+                }
+            }
+        }
+
+        if ($errors !== []) {
+            $this->renderRapidPage(
+                scope: $scope !== '' ? $scope : 'chest',
+                scopeLabel: $resolvedQueue['scopeLabel'],
+                location: $location,
+                chestLabelInput: $chest->name,
+                queue: $queue,
+                step: $step,
+                isDoneView: false,
+                submittedRows: $submittedRows,
+                zeroMissing: $zeroMissing,
+                referenceNote: $referenceNote,
+                errors: $errors,
+                statusCode: 422
+            );
+            return;
+        }
+
+        if ($validatedCounts === []) {
+            $this->session->setFlash(
+                'info',
+                sprintf('Für „%s“ wurden keine Positionen erfasst (Lagerplatz bleibt unverändert).', $chest->name)
+            );
+            $this->redirect($this->buildRapidReturnPath($scope !== '' ? $scope : 'chest', $location, (string) $chest->id, $step, true));
+            return;
+        }
+
+        $effectiveNote = $referenceNote !== ''
+            ? $referenceNote
+            : 'Schnell-Inventur (' . ($resolvedQueue['scopeLabel'] !== '' ? $resolvedQueue['scopeLabel'] : $chest->name) . ')';
+
+        try {
+            $summary = $this->inventoryService->bookInventory(
+                chestId: $chest->id,
+                countedByItemId: $validatedCounts,
+                referenceNote: mb_substr($effectiveNote, 0, 255, 'UTF-8')
+            );
+        } catch (DomainException $e) {
+            $errors['general'] = $e->getMessage();
+            $this->renderRapidPage(
+                scope: $scope !== '' ? $scope : 'chest',
+                scopeLabel: $resolvedQueue['scopeLabel'],
+                location: $location,
+                chestLabelInput: $chest->name,
+                queue: $queue,
+                step: $step,
+                isDoneView: false,
+                submittedRows: $submittedRows,
+                zeroMissing: $zeroMissing,
+                referenceNote: $referenceNote,
+                errors: $errors,
+                statusCode: 422
+            );
+            return;
+        }
+
+        $deltaSign = $summary['netDelta'] > 0
+            ? '+' . number_format($summary['netDelta'], 0, ',', '.')
+            : ($summary['netDelta'] < 0
+                ? '-' . number_format(abs($summary['netDelta']), 0, ',', '.')
+                : '±0');
+
+        $this->session->setFlash(
+            'success',
+            sprintf(
+                'Schnell-Inventur für „%s“ verbucht (Beleg #%d): %d Position(en) erfasst, %d Änderung(en), Netto-Delta %s Stk.',
+                $summary['chestName'],
+                $summary['bookingId'],
+                $summary['positionsCount'],
+                $summary['changedCount'],
+                $deltaSign
+            )
+        );
+
+        $this->redirect(
+            $this->buildRapidReturnPath(
+                $scope !== '' ? $scope : 'chest',
+                $location,
+                (string) $chest->id,
+                $step,
+                true
+            )
+        );
+    }
+
+    /**
+     * Führt eine Einlagerungs-Umbuchung inklusive optionaler Zielkisten-Ist-Korrektur direkt
+     * aus der Einlagerungsvorschlags-Liste aus.
+     *
+     * POST /inventory/rapid/transfer
+     */
+    public function quickTransfer(): void
+    {
+        $scope = $this->normalizeRapidScope((string) ($_POST['scope'] ?? 'chest'));
+        $location = isset($_POST['location']) && is_string($_POST['location']) ? trim($_POST['location']) : '';
+        $stepRaw = isset($_POST['step']) && is_string($_POST['step']) ? trim($_POST['step']) : '0';
+        $step = ctype_digit($stepRaw) ? (int) $stepRaw : 0;
+
+        $fromChestId = $this->parsePositiveInt($_POST['from_chest_id'] ?? null);
+        $returnPath = $this->buildRapidReturnPath(
+            $scope !== '' ? $scope : 'chest',
+            $location,
+            $fromChestId !== null ? (string) $fromChestId : '',
+            $step,
+            true
+        );
+
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->session->setFlash('error', 'Ungültiges Sicherheitstoken (CSRF). Bitte erneut versuchen.');
+            $this->redirect($returnPath);
+            return;
+        }
+
+        $toChestId = $this->parsePositiveInt($_POST['to_chest_id'] ?? null);
+        $itemId = $this->parsePositiveInt($_POST['item_id'] ?? null);
+        $rawTransferQty = trim((string) ($_POST['transfer_qty'] ?? ''));
+        $rawTargetFinalQty = trim((string) ($_POST['target_final_qty'] ?? ''));
+
+        if ($fromChestId === null || $toChestId === null || $itemId === null) {
+            $this->session->setFlash('error', 'Ungültige Auswahl für Quelle, Ziel oder Item.');
+            $this->redirect($returnPath);
+            return;
+        }
+
+        if ($rawTransferQty === '' || !ctype_digit($rawTransferQty) || (int) $rawTransferQty < 1) {
+            $this->session->setFlash('error', 'Die Umbuchungsmenge muss eine ganze Zahl größer als 0 sein.');
+            $this->redirect($returnPath);
+            return;
+        }
+
+        $targetFinalQty = null;
+        if ($rawTargetFinalQty !== '') {
+            if (!ctype_digit($rawTargetFinalQty)) {
+                $this->session->setFlash('error', 'Der Zielbestand nach Umbuchung muss eine ganze Zahl ab 0 sein.');
+                $this->redirect($returnPath);
+                return;
+            }
+            $targetFinalQty = (int) $rawTargetFinalQty;
+        }
+
+        try {
+            $res = $this->inventoryService->bookTransferWithTargetCount(
+                fromChestId: $fromChestId,
+                toChestId: $toChestId,
+                itemId: $itemId,
+                transferQty: (int) $rawTransferQty,
+                targetFinalQty: $targetFinalQty,
+                referenceNote: 'Einlagerung aus Schnell-Inventur'
+            );
+        } catch (DomainException $e) {
+            $this->session->setFlash('error', $e->getMessage());
+            $this->redirect($returnPath);
+            return;
+        }
+
+        if ($res['inventoryBookingId'] !== null) {
+            $deltaLabel = $res['targetDelta'] > 0
+                ? '+' . number_format($res['targetDelta'], 0, ',', '.')
+                : '-' . number_format(abs($res['targetDelta']), 0, ',', '.');
+
+            $this->session->setFlash(
+                'success',
+                sprintf(
+                    'Umbuchung (Beleg #%d) + Ziel-Korrektur (Beleg #%d): %s× „%s“ nach „%s“ eingelagert; Zielbestand von Soll %s auf Ist %s korrigiert (%s Stk.).',
+                    $res['transferBookingId'],
+                    $res['inventoryBookingId'],
+                    number_format($res['transferredQty'], 0, ',', '.'),
+                    $res['itemName'],
+                    $res['toChestName'],
+                    number_format($res['expectedTargetAfter'], 0, ',', '.'),
+                    number_format($res['finalTargetQty'], 0, ',', '.'),
+                    $deltaLabel
+                )
+            );
+        } else {
+            $this->session->setFlash(
+                'success',
+                sprintf(
+                    'Einlagerung verbucht (Beleg #%d): %s× „%s“ von „%s“ nach „%s“ umgebucht (Bestand Ziel: %s Stk.).',
+                    $res['transferBookingId'],
+                    number_format($res['transferredQty'], 0, ',', '.'),
+                    $res['itemName'],
+                    $res['fromChestName'],
+                    $res['toChestName'],
+                    number_format($res['finalTargetQty'], 0, ',', '.')
+                )
+            );
+        }
+
+        $this->redirect($returnPath);
+    }
+
+    /**
+     * Erzeugt die deterministische Kisten-Warteschlange für den gewählten Lagerbereich.
+     *
+     * @return array{queue: list<Chest>, scopeLabel: string, error: ?string}
+     */
+    private function buildRapidQueue(
+        string $scope,
+        string $location,
+        string $rawChestId,
+        string $rawChestLabel
+    ): array {
+        if ($scope === 'chest') {
+            $chest = $this->resolveActiveChest($rawChestId, $rawChestLabel);
+            if ($chest === null) {
+                return [
+                    'queue'      => [],
+                    'scopeLabel' => '',
+                    'error'      => 'Bitte wähle einen gültigen aktiven Lagerplatz bzw. ein Kistencluster aus.',
+                ];
+            }
+
+            return [
+                'queue'      => [$chest],
+                'scopeLabel' => 'Lagerplatz: ' . $chest->name,
+                'error'      => null,
+            ];
+        }
+
+        if ($scope === 'location') {
+            if ($location === '') {
+                return [
+                    'queue'      => [],
+                    'scopeLabel' => '',
+                    'error'      => 'Bitte wähle einen Lagerort / Standort aus.',
+                ];
+            }
+
+            $chests = $this->smartSearch->rank(
+                $this->chestRepository->findAll(false, $location),
+                '',
+                static fn (Chest $c): string => $c->name
+            );
+
+            if ($chests === []) {
+                return [
+                    'queue'      => [],
+                    'scopeLabel' => '',
+                    'error'      => sprintf('Am Lagerort „%s“ wurden keine aktiven Lagerplätze gefunden.', $location),
+                ];
+            }
+
+            return [
+                'queue'      => $chests,
+                'scopeLabel' => 'Lagerort: ' . $location,
+                'error'      => null,
+            ];
+        }
+
+        // scope === 'all' (Komplettes Lager: nach Standort + Natural Sort)
+        $allChests = $this->chestRepository->findAll(false);
+        usort(
+            $allChests,
+            function (Chest $a, Chest $b): int {
+                $locA = $a->location ?? "\xFF";
+                $locB = $b->location ?? "\xFF";
+
+                return $this->smartSearch->compareNatural($locA, $locB)
+                    ?: $this->smartSearch->compareNatural($a->name, $b->name);
+            }
+        );
+
+        if ($allChests === []) {
+            return [
+                'queue'      => [],
+                'scopeLabel' => '',
+                'error'      => 'Es sind noch keine aktiven Lagerplätze im Lager vorhanden.',
+            ];
+        }
+
+        return [
+            'queue'      => $allChests,
+            'scopeLabel' => 'Komplettes Lager',
+            'error'      => null,
+        ];
+    }
+
+    /**
+     * Rendert die Schnell-Inventur-Seite (Bereichsauswahl, Erfassungsdialog oder Einlagerungsvorschläge).
+     *
+     * @param list<Chest>                                                                          $queue
+     * @param list<array{itemId: int, itemName: string, categoryLabel: string, quantity: string}> $submittedRows
+     * @param array<string, string>                                                                $errors
+     */
+    private function renderRapidPage(
+        string $scope,
+        string $scopeLabel,
+        string $location,
+        string $chestLabelInput,
+        array $queue,
+        int $step,
+        bool $isDoneView,
+        array $submittedRows,
+        bool $zeroMissing,
+        string $referenceNote,
+        array $errors,
+        int $statusCode
+    ): void {
+        $queueCount = count($queue);
+        $safeStep = $queueCount > 0 ? max(0, min($queueCount - 1, $step)) : 0;
+        $currentChest = $queueCount > 0 ? $queue[$safeStep] : null;
+        $nextChest = ($queueCount > 0 && $safeStep + 1 < $queueCount) ? $queue[$safeStep + 1] : null;
+
+        $existingStockItems = [];
+        $putawayItems = [];
+        $putawaySuggestions = [];
+        $otherActiveChests = [];
+
+        if ($currentChest !== null) {
+            $rawStocks = $this->chestRepository->findStockItemsByChestId($currentChest->id);
+            usort(
+                $rawStocks,
+                fn (array $a, array $b): int => $this->smartSearch->compareNatural($a['itemName'], $b['itemName'])
+            );
+
+            foreach ($rawStocks as $row) {
+                $catLabel = ItemCategory::tryFrom($row['itemCategory'])?->label() ?? $row['itemCategory'];
+                $existingStockItems[] = [
+                    'itemId'        => $row['itemId'],
+                    'itemName'      => $row['itemName'],
+                    'itemCategory'  => $row['itemCategory'],
+                    'categoryLabel' => $catLabel,
+                    'stackSize'     => $row['stackSize'],
+                    'quantity'      => $row['stockQty'],
+                ];
+            }
+
+            if ($isDoneView) {
+                $putawayItems = $existingStockItems;
+                $putawaySuggestions = $this->putawayService->suggestForChest($currentChest->id, $putawayItems);
+
+                foreach (
+                    $this->smartSearch->rank(
+                        $this->chestRepository->findAll(false),
+                        '',
+                        static fn (Chest $c): string => $c->name
+                    ) as $candidateChest
+                ) {
+                    if ($candidateChest->id !== $currentChest->id) {
+                        $otherActiveChests[] = $candidateChest;
+                    }
+                }
+            }
+        }
+
+        $locations = $this->chestRepository->findDistinctLocations(false);
+        $activeChestCount = count($this->chestRepository->findAll(false));
+
+        $this->view->renderResponse('inventory/rapid', [
+            'pageTitle'          => $currentChest !== null
+                ? 'Schnell-Inventur: ' . $currentChest->name
+                : 'Schnell-Inventur',
+            'flash'              => $this->session->consumeFlash(),
+            'csrfToken'          => $this->session->getCsrfToken(),
+            'scope'              => $scope,
+            'scopeLabel'         => $scopeLabel,
+            'location'           => $location,
+            'chestLabelInput'    => $chestLabelInput,
+            'locations'          => $locations,
+            'activeChestCount'   => $activeChestCount,
+            'queue'              => $queue,
+            'step'               => $safeStep,
+            'currentChest'       => $currentChest,
+            'nextChest'          => $nextChest,
+            'isDoneView'         => $isDoneView,
+            'existingStockItems' => $existingStockItems,
+            'submittedRows'      => $submittedRows,
+            'zeroMissing'        => $zeroMissing,
+            'referenceNote'      => $referenceNote,
+            'putawayItems'       => $putawayItems,
+            'putawaySuggestions' => $putawaySuggestions,
+            'otherActiveChests'  => $otherActiveChests,
+            'errors'             => $errors,
+        ], $statusCode);
+    }
+
+    private function normalizeRapidScope(string $raw): string
+    {
+        return match (strtolower(trim($raw))) {
+            'chest'    => 'chest',
+            'location' => 'location',
+            'all'      => 'all',
+            default    => '',
+        };
+    }
+
+    private function buildRapidReturnPath(
+        string $scope,
+        string $location,
+        string $chestId,
+        int $step,
+        bool $done
+    ): string {
+        $params = [];
+        if ($scope !== '') {
+            $params['scope'] = $scope;
+        }
+        if ($scope === 'location' && $location !== '') {
+            $params['location'] = $location;
+        }
+        if ($scope === 'chest' && $chestId !== '') {
+            $params['chest_id'] = $chestId;
+        }
+        if ($step > 0) {
+            $params['step'] = $step;
+        }
+        if ($done) {
+            $params['done'] = 1;
+        }
+
+        return $params === [] ? '/inventory/rapid' : '/inventory/rapid?' . http_build_query($params);
     }
 
     /**

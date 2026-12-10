@@ -480,9 +480,390 @@
         updateSummary();
     }
 
+    /**
+     * Initialisiert die High-Speed-Tastaturschleife auf `/inventory/rapid` (v0.7.3):
+     * - Erstfokus automatisch aufs Item-Feld
+     * - Item gewählt (TAB/ENTER) -> Fokus aufs Mengenfeld
+     * - TAB im Mengenfeld -> Position addierend erfassen, Felder leeren, Fokus zurück aufs Item-Feld
+     * - ENTER im Mengenfeld -> letzte Eingabe mit übernehmen & Inventur sofort abschließen
+     */
+    function initRapidInventory() {
+        const form = document.querySelector('[data-rapid-inventory-form]');
+        if (!(form instanceof HTMLFormElement)) {
+            return;
+        }
+
+        const searchWrap = form.querySelector('[data-rapid-item-search]');
+        const idInput = searchWrap ? searchWrap.querySelector('[data-smart-search-value]') : null;
+        const itemInput = form.querySelector('[data-rapid-item-input]');
+        const qtyInput = form.querySelector('[data-rapid-qty-input]');
+        const addBtn = form.querySelector('[data-rapid-add-btn]');
+        const feedbackEl = form.querySelector('[data-rapid-feedback]');
+        const tbody = form.querySelector('[data-rapid-tbody]');
+        const countBadge = document.querySelector('[data-rapid-count]');
+
+        if (
+            !(idInput instanceof HTMLInputElement)
+            || !(itemInput instanceof HTMLInputElement)
+            || !(qtyInput instanceof HTMLInputElement)
+            || !(tbody instanceof HTMLTableSectionElement)
+        ) {
+            return;
+        }
+
+        /** @type {{id: number, label: string, categoryLabel: string}|null} */
+        let lastSelectedItem = null;
+
+        function setFeedback(message) {
+            if (feedbackEl instanceof HTMLElement) {
+                feedbackEl.textContent = message;
+            }
+        }
+
+        function updateCountAndEmptyState() {
+            const rows = tbody.querySelectorAll('tr[data-rapid-row]');
+            let emptyRow = tbody.querySelector('tr[data-rapid-empty-row]');
+
+            if (countBadge instanceof HTMLElement) {
+                countBadge.textContent = `${rows.length} Position(en)`;
+            }
+
+            if (rows.length === 0) {
+                if (!(emptyRow instanceof HTMLTableRowElement)) {
+                    emptyRow = document.createElement('tr');
+                    emptyRow.setAttribute('data-rapid-empty-row', '');
+
+                    const td = document.createElement('td');
+                    td.colSpan = 4;
+                    td.className = 'text-muted empty-table-cell';
+                    td.textContent = 'Noch keine Positionen erfasst – tippe oben dein erstes Item ein.';
+                    emptyRow.appendChild(td);
+                    tbody.appendChild(emptyRow);
+                } else {
+                    emptyRow.hidden = false;
+                }
+            } else if (emptyRow instanceof HTMLTableRowElement) {
+                emptyRow.hidden = true;
+            }
+        }
+
+        /**
+         * Erzeugt eine neue Erfassungszeile sauber per DOM-API (ohne innerHTML).
+         *
+         * @param {{id: number, label: string, categoryLabel: string}} itemInfo
+         * @param {number} qty
+         * @returns {HTMLTableRowElement}
+         */
+        function buildRapidRow(itemInfo, qty) {
+            const tr = document.createElement('tr');
+            tr.setAttribute('data-rapid-row', '');
+            tr.dataset.itemId = String(itemInfo.id);
+
+            const tdName = document.createElement('td');
+            const strong = document.createElement('strong');
+            strong.textContent = itemInfo.label;
+            tdName.appendChild(strong);
+            tr.appendChild(tdName);
+
+            const tdCat = document.createElement('td');
+            tdCat.className = 'text-nowrap';
+            const badge = document.createElement('span');
+            badge.className = 'badge badge--neutral';
+            badge.textContent = itemInfo.categoryLabel || 'Item';
+            tdCat.appendChild(badge);
+            tr.appendChild(tdCat);
+
+            const tdQty = document.createElement('td');
+            tdQty.className = 'text-right';
+            const input = document.createElement('input');
+            input.type = 'number';
+            input.name = `rapid_items[${itemInfo.id}]`;
+            input.min = '0';
+            input.max = '1000000000';
+            input.step = '1';
+            input.required = true;
+            input.className = 'form-control form-control--compact inventory-qty-input';
+            input.value = String(qty);
+            input.setAttribute('aria-label', `Erfasste Menge für ${itemInfo.label}`);
+            tdQty.appendChild(input);
+            tr.appendChild(tdQty);
+
+            const tdAction = document.createElement('td');
+            tdAction.className = 'text-right text-nowrap';
+            const removeBtn = document.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'btn btn--danger btn--sm';
+            removeBtn.setAttribute('data-rapid-remove-row', '');
+            removeBtn.textContent = 'Entfernen';
+            tdAction.appendChild(removeBtn);
+            tr.appendChild(tdAction);
+
+            return tr;
+        }
+
+        /**
+         * Übernimmt das aktuell ausgewählte Item + Menge in die Liste (addierend bei Mehrfach-Erfassung).
+         *
+         * @returns {boolean}
+         */
+        function commitCurrentEntry() {
+            const rawId = idInput.value.trim();
+            const rawQty = qtyInput.value.trim();
+
+            if (!/^\d+$/.test(rawId) || Number.parseInt(rawId, 10) <= 0) {
+                setFeedback('Bitte wähle zuerst ein Item aus der Vorschlagsliste.');
+                itemInput.focus();
+                return false;
+            }
+
+            if (!/^\d+$/.test(rawQty)) {
+                setFeedback('Bitte gib eine ganze Zahl ab 0 als Menge ein.');
+                qtyInput.focus();
+                return false;
+            }
+
+            const itemId = Number.parseInt(rawId, 10);
+            const addedQty = Number.parseInt(rawQty, 10);
+            const itemLabel = itemInput.value.trim() || (lastSelectedItem ? lastSelectedItem.label : `Item #${itemId}`);
+
+            const existingRow = tbody.querySelector(`tr[data-rapid-row][data-item-id="${itemId}"]`);
+            if (existingRow instanceof HTMLTableRowElement) {
+                const existingInput = existingRow.querySelector('input[type="number"]');
+                if (existingInput instanceof HTMLInputElement) {
+                    const prevVal = /^\d+$/.test(existingInput.value.trim())
+                        ? Number.parseInt(existingInput.value.trim(), 10)
+                        : 0;
+                    const newTotal = prevVal + addedQty;
+                    existingInput.value = String(newTotal);
+                    setFeedback(
+                        `„${itemLabel}“ auf ${numberFormatter.format(newTotal)} Stk. erhöht (+${numberFormatter.format(addedQty)}).`
+                    );
+                }
+            } else {
+                const itemInfo = lastSelectedItem && lastSelectedItem.id === itemId
+                    ? lastSelectedItem
+                    : { id: itemId, label: itemLabel, categoryLabel: 'Item' };
+
+                tbody.appendChild(buildRapidRow(itemInfo, addedQty));
+                setFeedback(`„${itemLabel}“ (${numberFormatter.format(addedQty)} Stk.) erfasst.`);
+            }
+
+            idInput.value = '';
+            itemInput.value = '';
+            qtyInput.value = '';
+            lastSelectedItem = null;
+            updateCountAndEmptyState();
+            itemInput.focus();
+
+            return true;
+        }
+
+        if (searchWrap instanceof HTMLElement) {
+            searchWrap.addEventListener('smart-search:select', (event) => {
+                if (!(event instanceof CustomEvent) || !event.detail) {
+                    return;
+                }
+
+                const detail = event.detail;
+                const sublabel = typeof detail.sublabel === 'string' ? detail.sublabel : '';
+                const categoryLabel = sublabel.split(' · ')[0] || 'Item';
+
+                lastSelectedItem = {
+                    id: Number(detail.id),
+                    label: String(detail.label || ''),
+                    categoryLabel,
+                };
+
+                setFeedback('');
+                qtyInput.focus();
+                qtyInput.select();
+            });
+        }
+
+        qtyInput.addEventListener('keydown', (event) => {
+            // TAB im Mengenfeld: Position in Liste übernehmen & sofort zurück aufs Item-Feld
+            if (event.key === 'Tab' && !event.shiftKey) {
+                const hasEntry = idInput.value.trim() !== '' || itemInput.value.trim() !== '' || qtyInput.value.trim() !== '';
+                if (hasEntry) {
+                    event.preventDefault();
+                    commitCurrentEntry();
+                }
+                return;
+            }
+
+            // ENTER im Mengenfeld: aktuelle Eingabe (falls vorhanden) mit übernehmen & Inventur abschließen
+            if (event.key === 'Enter') {
+                event.preventDefault();
+
+                const hasPartialEntry = idInput.value.trim() !== '' || itemInput.value.trim() !== '' || qtyInput.value.trim() !== '';
+                if (hasPartialEntry) {
+                    if (!commitCurrentEntry()) {
+                        return;
+                    }
+                }
+
+                form.submit();
+            }
+        });
+
+        if (addBtn instanceof HTMLButtonElement) {
+            addBtn.addEventListener('click', () => {
+                commitCurrentEntry();
+            });
+        }
+
+        tbody.addEventListener('click', (event) => {
+            if (!(event.target instanceof HTMLElement)) {
+                return;
+            }
+            const removeBtn = event.target.closest('[data-rapid-remove-row]');
+            if (removeBtn instanceof HTMLButtonElement) {
+                const row = removeBtn.closest('tr[data-rapid-row]');
+                if (row instanceof HTMLTableRowElement) {
+                    row.remove();
+                    updateCountAndEmptyState();
+                }
+            }
+        });
+
+        updateCountAndEmptyState();
+        // Sofortiger Tastaturfokus ins Item-Feld beim Öffnen einer Kiste
+        itemInput.focus();
+    }
+
+    /**
+     * Koppelt die beiden editierbaren Einlagerungsfelder (`transfer_qty` & `target_final_qty`)
+     * inklusive Live-Korrektur-Delta und `/api/stock`-Abruf für freie Zielkisten.
+     */
+    function initPutawayForms() {
+        const forms = document.querySelectorAll('[data-putaway-form], [data-putaway-custom-form]');
+        forms.forEach((formEl) => {
+            if (!(formEl instanceof HTMLFormElement)) {
+                return;
+            }
+
+            const transferInput = formEl.querySelector('[data-putaway-transfer-input]');
+            const targetAfterInput = formEl.querySelector('[data-putaway-target-after-input]');
+            const hintEl = formEl.querySelector('[data-putaway-corr-hint]');
+            const customChestSelect = formEl.querySelector('[data-putaway-custom-chest]');
+
+            if (
+                !(transferInput instanceof HTMLInputElement)
+                || !(targetAfterInput instanceof HTMLInputElement)
+                || !(hintEl instanceof HTMLElement)
+            ) {
+                return;
+            }
+
+            let targetCurrentQty = Number.parseInt(formEl.dataset.targetCurrentQty || '0', 10);
+            let targetManuallyEdited = false;
+            /** @type {AbortController|null} */
+            let abortController = null;
+
+            function readTransferQty() {
+                const raw = transferInput.value.trim();
+                return /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0;
+            }
+
+            function updateHint() {
+                const transferQty = readTransferQty();
+                const expectedAfter = targetCurrentQty + transferQty;
+                const rawAfter = targetAfterInput.value.trim();
+
+                hintEl.classList.remove('delta-positive', 'delta-negative', 'delta-neutral');
+
+                if (!/^\d+$/.test(rawAfter)) {
+                    hintEl.textContent = `Soll danach: ${numberFormatter.format(expectedAfter)} Stk.`;
+                    hintEl.classList.add('delta-neutral');
+                    return;
+                }
+
+                const actualAfter = Number.parseInt(rawAfter, 10);
+                const corrDelta = actualAfter - expectedAfter;
+
+                if (corrDelta === 0) {
+                    hintEl.textContent = `Soll danach: ${numberFormatter.format(expectedAfter)} Stk. (keine Korrektur)`;
+                    hintEl.classList.add('delta-neutral');
+                } else {
+                    hintEl.textContent = `Ziel-Korrektur: ${formatDelta(corrDelta)} Stk. (Soll ${numberFormatter.format(expectedAfter)} → Ist ${numberFormatter.format(actualAfter)})`;
+                    hintEl.classList.add(corrDelta > 0 ? 'delta-positive' : 'delta-negative');
+                }
+            }
+
+            transferInput.addEventListener('input', () => {
+                const transferQty = readTransferQty();
+                if (!targetManuallyEdited) {
+                    targetAfterInput.value = String(targetCurrentQty + transferQty);
+                }
+                updateHint();
+            });
+
+            targetAfterInput.addEventListener('input', () => {
+                const expectedAfter = targetCurrentQty + readTransferQty();
+                const rawAfter = targetAfterInput.value.trim();
+                targetManuallyEdited = rawAfter !== String(expectedAfter);
+                updateHint();
+            });
+
+            // Bei freier Zielkisten-Auswahl: aktuellen Ziel-Bestand live per /api/stock laden
+            if (customChestSelect instanceof HTMLSelectElement) {
+                const endpoint = formEl.dataset.stockEndpoint || '';
+                const itemId = formEl.dataset.itemId || '';
+
+                customChestSelect.addEventListener('change', async () => {
+                    const chestId = customChestSelect.value.trim();
+                    if (!endpoint || !/^\d+$/.test(chestId) || !/^\d+$/.test(itemId)) {
+                        targetCurrentQty = 0;
+                        targetManuallyEdited = false;
+                        targetAfterInput.value = String(readTransferQty());
+                        hintEl.textContent = 'Nach Kistenwahl wird Soll danach geladen.';
+                        return;
+                    }
+
+                    if (abortController) {
+                        abortController.abort();
+                    }
+                    abortController = new AbortController();
+
+                    const url = new URL(endpoint, window.location.origin);
+                    url.searchParams.set('chest_id', chestId);
+                    url.searchParams.set('item_id', itemId);
+
+                    try {
+                        const response = await fetch(url.toString(), {
+                            method: 'GET',
+                            headers: { Accept: 'application/json' },
+                            signal: abortController.signal,
+                        });
+                        if (!response.ok) {
+                            return;
+                        }
+
+                        const payload = await response.json();
+                        targetCurrentQty = typeof payload.quantity === 'number' ? payload.quantity : 0;
+                        formEl.dataset.targetCurrentQty = String(targetCurrentQty);
+                        targetManuallyEdited = false;
+                        targetAfterInput.value = String(targetCurrentQty + readTransferQty());
+                        updateHint();
+                    } catch (error) {
+                        if (error instanceof DOMException && error.name === 'AbortError') {
+                            return;
+                        }
+                    }
+                });
+            }
+
+            if (!(customChestSelect instanceof HTMLSelectElement)) {
+                updateHint();
+            }
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         initBookingStockLookup();
         initInventoryChestPicker();
         initInventorySheet();
+        initRapidInventory();
+        initPutawayForms();
     });
 })();

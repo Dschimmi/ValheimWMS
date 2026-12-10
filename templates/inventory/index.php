@@ -65,6 +65,14 @@ $deltaClass = static function (int $delta): string {
         </p>
     </div>
     <div class="row-actions">
+        <nav class="mode-tabs" aria-label="Inventur-Modus wählen">
+            <a class="mode-tab is-active" href="<?= $view->e($view->url('/inventory')) ?>" aria-current="page">
+                Standard-Inventur
+            </a>
+            <a class="mode-tab" href="<?= $view->e($view->url('/inventory/rapid')) ?>">
+                Schnell-Inventur
+            </a>
+        </nav>
         <?php if ($selectedChest !== null): ?>
             <a
                 class="btn btn--secondary btn--sm"

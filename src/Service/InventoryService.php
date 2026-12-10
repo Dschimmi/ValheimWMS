@@ -208,6 +208,153 @@ final class InventoryService
     }
 
     /**
+     * Verbucht eine atomare Umbuchung (Quelle -> Ziel) und gleicht optional in derselben
+     * Transaktion den gezählten Ist-Bestand der Zielkiste nach Umbuchung per `INVENTUR`-Beleg ab.
+     *
+     * @return array{
+     *     transferBookingId: int,
+     *     inventoryBookingId: ?int,
+     *     fromChestName: string,
+     *     toChestName: string,
+     *     itemName: string,
+     *     transferredQty: int,
+     *     expectedTargetAfter: int,
+     *     finalTargetQty: int,
+     *     targetDelta: int
+     * }
+     *
+     * @throws DomainException Bei identischen Kisten, Unterdeckung, ungültigen Mengen oder inaktiven Stammdaten.
+     */
+    public function bookTransferWithTargetCount(
+        int $fromChestId,
+        int $toChestId,
+        int $itemId,
+        int $transferQty,
+        ?int $targetFinalQty = null,
+        ?string $referenceNote = null
+    ): array {
+        $this->assertPositiveQuantity($transferQty);
+
+        if ($fromChestId === $toChestId) {
+            throw new DomainException('Quell- und Ziellagerplatz dürfen für eine Umbuchung nicht identisch sein.');
+        }
+
+        if ($targetFinalQty !== null && ($targetFinalQty < 0 || $targetFinalQty > self::MAX_QUANTITY)) {
+            throw new DomainException(
+                sprintf(
+                    'Der Zielbestand nach Umbuchung muss zwischen 0 und %s liegen.',
+                    number_format(self::MAX_QUANTITY, 0, ',', '.')
+                )
+            );
+        }
+
+        /** @var array{
+         *     transferBookingId: int,
+         *     inventoryBookingId: ?int,
+         *     fromChestName: string,
+         *     toChestName: string,
+         *     itemName: string,
+         *     transferredQty: int,
+         *     expectedTargetAfter: int,
+         *     finalTargetQty: int,
+         *     targetDelta: int
+         * } $result
+         */
+        $result = $this->db->transaction(
+            function () use ($fromChestId, $toChestId, $itemId, $transferQty, $targetFinalQty, $referenceNote): array {
+                $fromChest = $this->assertActiveChest($fromChestId);
+                $toChest = $this->assertActiveChest($toChestId);
+                $item = $this->assertActiveItem($itemId);
+
+                // Deadlock-freie Lock-Reihenfolge (immer aufsteigend nach chest_id)
+                $chestIdsInOrder = [$fromChest->id, $toChest->id];
+                sort($chestIdsInOrder, SORT_NUMERIC);
+
+                $lockedStocks = [];
+                foreach ($chestIdsInOrder as $lockChestId) {
+                    $lockedStocks[$lockChestId] = $this->lockOrInitStockRow($lockChestId, $item->id);
+                }
+
+                $fromQty = $lockedStocks[$fromChest->id];
+                $toQty = $lockedStocks[$toChest->id];
+
+                if ($fromQty < $transferQty) {
+                    throw new DomainException(
+                        sprintf(
+                            'Nicht genügend Bestand für "%s" im Quell-Lagerplatz "%s" (verfügbar: %s Stk., angefordert: %s Stk.).',
+                            $item->name,
+                            $fromChest->name,
+                            number_format($fromQty, 0, ',', '.'),
+                            number_format($transferQty, 0, ',', '.')
+                        )
+                    );
+                }
+
+                $expectedTargetAfter = $toQty + $transferQty;
+                if ($expectedTargetAfter > self::MAX_QUANTITY) {
+                    throw new DomainException(
+                        sprintf(
+                            'Der maximale Lagerbestand (%s Stk.) im Ziel-Lagerplatz "%s" würde überschritten.',
+                            number_format(self::MAX_QUANTITY, 0, ',', '.'),
+                            $toChest->name
+                        )
+                    );
+                }
+
+                $finalTargetQty = $targetFinalQty ?? $expectedTargetAfter;
+                $targetDelta = $finalTargetQty - $expectedTargetAfter;
+
+                // Saldentabelle aktualisieren (Zielkiste erhält Inventur-Zeitstempel bei physischer Prüfung)
+                $this->updateStockQuantity($fromChest->id, $item->id, $fromQty - $transferQty, false);
+                $this->updateStockQuantity($toChest->id, $item->id, $finalTargetQty, $targetFinalQty !== null);
+
+                // 1. Regulärer Umbuchungsbeleg
+                $transferBookingId = $this->bookingRepository->insertBookingHeader(
+                    BookingType::UMBUCHUNG,
+                    $referenceNote
+                );
+                $this->bookingRepository->insertBookingEntry($transferBookingId, $fromChest->id, $item->id, -$transferQty);
+                $this->bookingRepository->insertBookingEntry($transferBookingId, $toChest->id, $item->id, $transferQty);
+
+                // 2. Optionale Zielkisten-Inventurkorrektur (nur wenn Ist vom erwarteten Soll danach abweicht)
+                $inventoryBookingId = null;
+                if ($targetDelta !== 0) {
+                    $corrNote = sprintf(
+                        'Zielkisten-Korrektur beim Einlagern (Beleg #%d)',
+                        $transferBookingId
+                    );
+                    $inventoryBookingId = $this->bookingRepository->insertBookingHeader(
+                        BookingType::INVENTUR,
+                        $corrNote
+                    );
+                    $this->bookingRepository->insertBookingEntry(
+                        bookingId: $inventoryBookingId,
+                        chestId: $toChest->id,
+                        itemId: $item->id,
+                        quantityDelta: $targetDelta,
+                        expectedQty: $expectedTargetAfter,
+                        countedQty: $finalTargetQty
+                    );
+                }
+
+                return [
+                    'transferBookingId'   => $transferBookingId,
+                    'inventoryBookingId'  => $inventoryBookingId,
+                    'fromChestName'       => $fromChest->name,
+                    'toChestName'         => $toChest->name,
+                    'itemName'            => $item->name,
+                    'transferredQty'      => $transferQty,
+                    'expectedTargetAfter' => $expectedTargetAfter,
+                    'finalTargetQty'      => $finalTargetQty,
+                    'targetDelta'         => $targetDelta,
+                ];
+            }
+        );
+
+        return $result;
+    }
+
+    /**
      * Verbucht eine Kisten-Inventur (Soll-Ist-Abgleich) atomar in einem gemeinsamen Beleg.
      *
      * Schreibt für jede gezählte Position das berechnete Delta inklusive `expected_qty` und

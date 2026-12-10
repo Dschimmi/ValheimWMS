@@ -31,6 +31,7 @@ use ValheimWms\Service\CraftingService;
 use ValheimWms\Service\ExternalDataParser;
 use ValheimWms\Service\InventoryService;
 use ValheimWms\Service\MasterDataImportService;
+use ValheimWms\Service\PutawaySuggestionService;
 use ValheimWms\Service\RecipeCraftabilityService;
 use ValheimWms\Service\SmartSearchService;
 
@@ -156,8 +157,10 @@ $bookingController = new BookingController(
     $session,
     $view
 );
+$putawayService = new PutawaySuggestionService($db, $chestRepository);
 $inventoryController = new InventoryController(
     $inventoryService,
+    $putawayService,
     $chestRepository,
     $itemRepository,
     $smartSearch,
@@ -261,12 +264,21 @@ $router->post('/bookings/transfer', static function () use ($bookingController):
     $bookingController->storeTransfer();
 });
 
-// Kisten-Schnellinventur
+// Kisten-Inventur & Schnell-Inventur (v0.7.3)
 $router->get('/inventory', static function () use ($inventoryController): void {
     $inventoryController->index();
 });
 $router->post('/inventory/book', static function () use ($inventoryController): void {
     $inventoryController->book();
+});
+$router->get('/inventory/rapid', static function () use ($inventoryController): void {
+    $inventoryController->rapid();
+});
+$router->post('/inventory/rapid', static function () use ($inventoryController): void {
+    $inventoryController->bookRapid();
+});
+$router->post('/inventory/rapid/transfer', static function () use ($inventoryController): void {
+    $inventoryController->quickTransfer();
 });
 
 // Rezepte & Crafting-Abgleich (statische Routen vor {id} registrieren!)
