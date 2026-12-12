@@ -13,6 +13,8 @@ declare(strict_types=1);
  *     name: string,
  *     category: string,
  *     stack_size: string,
+ *     min_stock: string,
+ *     max_stock: string,
  *     notes: string
  * } $formData
  * @var array<string, string> $errors
@@ -133,6 +135,60 @@ $subtitle = ($isEdit && $item !== null)
                 <?php else: ?>
                     <span id="help-item-stack" class="form-help">
                         Leer lassen für Kategorie-Standard (z. B. Rohstoff 50, Erz 30, Nahrung 10, Ausrüstung 1).
+                    </span>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <div class="form-grid form-section-gap">
+            <div class="form-group">
+                <label class="form-label" for="item-min-stock">Mindestbestand (optional)</label>
+                <input
+                    id="item-min-stock"
+                    name="min_stock"
+                    type="number"
+                    min="0"
+                    max="1000000000"
+                    step="1"
+                    class="form-control<?= isset($errors['min_stock']) ? ' is-invalid' : '' ?>"
+                    value="<?= $view->e($formData['min_stock']) ?>"
+                    placeholder="Optional (z. B. 50)"
+                    aria-invalid="<?= isset($errors['min_stock']) ? 'true' : 'false' ?>"
+                    aria-describedby="<?= isset($errors['min_stock']) ? 'error-item-min-stock' : 'help-item-min-stock' ?>"
+                >
+                <?php if (isset($errors['min_stock'])): ?>
+                    <p id="error-item-min-stock" class="field-error" role="alert">
+                        <?= $view->e($errors['min_stock']) ?>
+                    </p>
+                <?php else: ?>
+                    <span id="help-item-min-stock" class="form-help">
+                        Nachschub-Warnung, sobald der reguläre Bestand (Standardlager) darunter fällt.
+                    </span>
+                <?php endif; ?>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label" for="item-max-stock">Maximalbestand (optional)</label>
+                <input
+                    id="item-max-stock"
+                    name="max_stock"
+                    type="number"
+                    min="0"
+                    max="1000000000"
+                    step="1"
+                    class="form-control<?= isset($errors['max_stock']) ? ' is-invalid' : '' ?>"
+                    value="<?= $view->e($formData['max_stock']) ?>"
+                    placeholder="Optional (z. B. 500)"
+                    aria-invalid="<?= isset($errors['max_stock']) ? 'true' : 'false' ?>"
+                    aria-describedby="<?= isset($errors['max_stock']) ? 'error-item-max-stock' : 'help-item-max-stock' ?>"
+                >
+                <?php if (isset($errors['max_stock'])): ?>
+                    <p id="error-item-max-stock" class="field-error" role="alert">
+                        <?= $view->e($errors['max_stock']) ?>
+                    </p>
+                <?php else: ?>
+                    <span id="help-item-max-stock" class="form-help">
+                        Leer = unbegrenzt. Überschüsse beim Einlagern werden automatisch in den Vernichter geleitet.
                     </span>
                 <?php endif; ?>
             </div>

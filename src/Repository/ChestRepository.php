@@ -7,6 +7,8 @@ namespace ValheimWms\Repository;
 use ValheimWms\Core\Database;
 use ValheimWms\Model\Chest;
 use ValheimWms\Model\ChestType;
+use ValheimWms\Model\StorageType\AbstractStorageType;
+use ValheimWms\Model\StorageType\StandardStorageType;
 
 /**
  * Datenbank-Repository für Lagerplätze (`chests`) inklusive Live-Belegung aus `chest_stocks`.
@@ -20,6 +22,7 @@ final class ChestRepository
             c.`name`,
             c.`location`,
             c.`chest_type`,
+            c.`storage_type`,
             c.`chest_count`,
             c.`slot_capacity`,
             c.`notes`,
@@ -50,6 +53,7 @@ final class ChestRepository
             c.`name`,
             c.`location`,
             c.`chest_type`,
+            c.`storage_type`,
             c.`chest_count`,
             c.`slot_capacity`,
             c.`notes`,
@@ -204,18 +208,20 @@ final class ChestRepository
         ChestType $chestType,
         int $chestCount,
         int $slotCapacity,
-        ?string $notes
+        ?string $notes,
+        ?AbstractStorageType $storageType = null
     ): int {
         $this->db->execute(
             'INSERT INTO `chests`
-                (`name`, `code`, `location`, `chest_type`, `chest_count`, `slot_capacity`, `notes`, `is_active`)
+                (`name`, `code`, `location`, `chest_type`, `storage_type`, `chest_count`, `slot_capacity`, `notes`, `is_active`)
              VALUES
-                (:name, :code, :location, :chest_type, :chest_count, :slot_capacity, :notes, 1)',
+                (:name, :code, :location, :chest_type, :storage_type, :chest_count, :slot_capacity, :notes, 1)',
             [
                 'name'          => trim($name),
                 'code'          => $this->normalizeOptionalString($code),
                 'location'      => $this->normalizeOptionalString($location),
                 'chest_type'    => $chestType->value,
+                'storage_type'  => $storageType !== null ? $storageType->id() : StandardStorageType::ID,
                 'chest_count'   => max(1, $chestCount),
                 'slot_capacity' => max(1, $slotCapacity),
                 'notes'         => $this->normalizeOptionalString($notes),
@@ -236,7 +242,8 @@ final class ChestRepository
         ChestType $chestType,
         int $chestCount,
         int $slotCapacity,
-        ?string $notes
+        ?string $notes,
+        ?AbstractStorageType $storageType = null
     ): void {
         $this->db->execute(
             'UPDATE `chests`
@@ -244,6 +251,7 @@ final class ChestRepository
                  `code`          = :code,
                  `location`      = :location,
                  `chest_type`    = :chest_type,
+                 `storage_type`  = :storage_type,
                  `chest_count`   = :chest_count,
                  `slot_capacity` = :slot_capacity,
                  `notes`         = :notes
@@ -254,6 +262,7 @@ final class ChestRepository
                 'code'          => $this->normalizeOptionalString($code),
                 'location'      => $this->normalizeOptionalString($location),
                 'chest_type'    => $chestType->value,
+                'storage_type'  => $storageType !== null ? $storageType->id() : StandardStorageType::ID,
                 'chest_count'   => max(1, $chestCount),
                 'slot_capacity' => max(1, $slotCapacity),
                 'notes'         => $this->normalizeOptionalString($notes),

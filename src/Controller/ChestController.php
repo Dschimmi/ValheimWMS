@@ -9,6 +9,9 @@ use ValheimWms\Core\View;
 use ValheimWms\Model\Chest;
 use ValheimWms\Model\ChestType;
 use ValheimWms\Model\ItemCategory;
+use ValheimWms\Model\StorageType\AbstractStorageType;
+use ValheimWms\Model\StorageType\StandardStorageType;
+use ValheimWms\Model\StorageType\StorageTypeRegistry;
 use ValheimWms\Repository\BookingRepository;
 use ValheimWms\Repository\ChestRepository;
 use ValheimWms\Service\SmartSearchService;
@@ -159,6 +162,7 @@ final class ChestController
                 'name'          => '',
                 'code'          => '',
                 'location'      => '',
+                'storage_type'  => (string) StandardStorageType::ID,
                 'chest_type'    => ChestType::HOLZ->value,
                 'chest_count'   => '1',
                 'slot_capacity' => '',
@@ -206,7 +210,8 @@ final class ChestController
             chestType: $data['chestType'],
             chestCount: $data['chestCount'],
             slotCapacity: $data['slotCapacity'],
-            notes: $data['notes']
+            notes: $data['notes'],
+            storageType: $data['storageType']
         );
 
         $this->session->setFlash(
@@ -247,6 +252,7 @@ final class ChestController
                 'name'          => $chest->name,
                 'code'          => $chest->code ?? '',
                 'location'      => $chest->location ?? '',
+                'storage_type'  => (string) $chest->storageType->id(),
                 'chest_type'    => $chest->chestType->value,
                 'chest_count'   => (string) $chest->chestCount,
                 'slot_capacity' => (string) $chest->slotCapacity,
@@ -306,7 +312,8 @@ final class ChestController
             chestType: $data['chestType'],
             chestCount: $data['chestCount'],
             slotCapacity: $data['slotCapacity'],
-            notes: $data['notes']
+            notes: $data['notes'],
+            storageType: $data['storageType']
         );
 
         $this->session->setFlash(
@@ -371,7 +378,98 @@ final class ChestController
     }
 
     /**
-     * Validiert die POST-Eingaben gemeinsam für Anlegen und Bearbeiten.
+     * Legt einen vollständigen neuen Lagerplatz inline per JSON-Request an (ADR-0006).
+     *
+     * POST /api/chests/quick-create
+     */
+    public function quickCreate(): void
+    {
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->sendJson([
+                'ok'      => false,
+                'message' => 'Ungültiges Sicherheitstoken (CSRF). Bitte Seite neu laden.',
+                'errors'  => [],
+            ], 403);
+            return;
+        }
+
+        $validation = $this->validateFormInput($_POST, null);
+        if ($validation['errors'] !== [] || $validation['validated'] === null) {
+            $this->sendJson([
+                'ok'      => false,
+                'message' => 'Bitte prüfe die markierten Eingaben.',
+                'errors'  => $validation['errors'],
+            ], 422);
+            return;
+        }
+
+        $data = $validation['validated'];
+        $newId = $this->chestRepository->create(
+            name: $data['name'],
+            code: $data['code'],
+            location: $data['location'],
+            chestType: $data['chestType'],
+            chestCount: $data['chestCount'],
+            slotCapacity: $data['slotCapacity'],
+            notes: $data['notes'],
+            storageType: $data['storageType']
+        );
+
+        $subParts = [];
+        if ($data['code'] !== null) {
+            $subParts[] = '[' . $data['code'] . ']';
+        }
+        if ($data['location'] !== null) {
+            $subParts[] = $data['location'];
+        }
+        if (!$data['storageType']->isStandard()) {
+            $subParts[] = $data['storageType']->label();
+        }
+        $typeSummary = $data['chestCount'] > 1
+            ? sprintf('%d× %s', $data['chestCount'], $data['chestType']->label())
+            : $data['chestType']->label();
+        $subParts[] = $typeSummary;
+        $subParts[] = sprintf('0/%d Slots', $data['slotCapacity']);
+
+        $this->sendJson([
+            'ok'    => true,
+            'chest' => [
+                'id'                  => $newId,
+                'type'                => 'chest',
+                'typeLabel'           => 'Lagerplatz',
+                'label'               => $data['name'],
+                'sublabel'            => implode(' · ', $subParts),
+                'meta'                => '0 Stk.',
+                'url'                 => $this->view->url('/chests/' . $newId),
+                'storageTypeId'       => $data['storageType']->id(),
+                'allowsDirectPutaway' => $data['storageType']->allowsDirectPutaway(),
+                'slotCapacity'        => $data['slotCapacity'],
+            ],
+        ], 201);
+    }
+
+    /**
+     * Sendet eine UTF-8-JSON-Antwort für Inline-API-Endpunkte.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function sendJson(array $payload, int $statusCode = 200): void
+    {
+        http_response_code($statusCode);
+        header('Content-Type: application/json; charset=UTF-8');
+        header('Cache-Control: no-store, max-age=0');
+        echo json_encode(
+            $payload,
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        );
+    }
+
+    /**
+     * Validiert die POST-Eingaben gemeinsam für Anlegen, Bearbeiten und Inline-Quick-Create.
      *
      * @param array<string, mixed> $post
      * @return array{
@@ -379,6 +477,7 @@ final class ChestController
      *         name: string,
      *         code: string,
      *         location: string,
+     *         storage_type: string,
      *         chest_type: string,
      *         chest_count: string,
      *         slot_capacity: string,
@@ -389,6 +488,7 @@ final class ChestController
      *         name: string,
      *         code: ?string,
      *         location: ?string,
+     *         storageType: AbstractStorageType,
      *         chestType: ChestType,
      *         chestCount: int,
      *         slotCapacity: int,
@@ -402,6 +502,7 @@ final class ChestController
             'name'          => trim((string) ($post['name'] ?? '')),
             'code'          => trim((string) ($post['code'] ?? '')),
             'location'      => trim((string) ($post['location'] ?? '')),
+            'storage_type'  => trim((string) ($post['storage_type'] ?? (string) StandardStorageType::ID)),
             'chest_type'    => trim((string) ($post['chest_type'] ?? ChestType::HOLZ->value)),
             'chest_count'   => trim((string) ($post['chest_count'] ?? '1')),
             'slot_capacity' => trim((string) ($post['slot_capacity'] ?? '')),
@@ -428,6 +529,11 @@ final class ChestController
 
         if ($formData['location'] !== '' && mb_strlen($formData['location'], 'UTF-8') > 100) {
             $errors['location'] = 'Der Standort darf maximal 100 Zeichen lang sein.';
+        }
+
+        $storageType = StorageTypeRegistry::tryFromInput($formData['storage_type']);
+        if ($storageType === null) {
+            $errors['storage_type'] = 'Bitte wähle einen gültigen Lagerplatz-Typ aus.';
         }
 
         $chestType = ChestType::tryFromInput($formData['chest_type']);
@@ -467,7 +573,13 @@ final class ChestController
             $errors['notes'] = 'Die Notiz darf maximal 2.000 Zeichen lang sein.';
         }
 
-        if ($errors !== [] || $chestType === null || $chestCount === null || $slotCapacity === null) {
+        if (
+            $errors !== []
+            || $storageType === null
+            || $chestType === null
+            || $chestCount === null
+            || $slotCapacity === null
+        ) {
             return [
                 'formData'  => $formData,
                 'errors'    => $errors,
@@ -482,6 +594,7 @@ final class ChestController
                 'name'         => $formData['name'],
                 'code'         => $formData['code'] !== '' ? $formData['code'] : null,
                 'location'     => $formData['location'] !== '' ? $formData['location'] : null,
+                'storageType'  => $storageType,
                 'chestType'    => $chestType,
                 'chestCount'   => $chestCount,
                 'slotCapacity' => $slotCapacity,
@@ -497,6 +610,7 @@ final class ChestController
      *     name: string,
      *     code: string,
      *     location: string,
+     *     storage_type: string,
      *     chest_type: string,
      *     chest_count: string,
      *     slot_capacity: string,
@@ -512,15 +626,17 @@ final class ChestController
         int $statusCode
     ): void {
         $this->view->renderResponse('chests/form', [
-            'pageTitle'         => $isEdit ? 'Lagerplatz bearbeiten' : 'Neuer Lagerplatz',
-            'flash'             => $this->session->consumeFlash(),
-            'csrfToken'         => $this->session->getCsrfToken(),
-            'isEdit'            => $isEdit,
-            'chest'             => $chest,
-            'formData'          => $formData,
-            'errors'            => $errors,
-            'chestTypeOptions'  => ChestType::options(),
-            'existingLocations' => $this->chestRepository->findDistinctLocations(true),
+            'pageTitle'          => $isEdit ? 'Lagerplatz bearbeiten' : 'Neuer Lagerplatz',
+            'flash'              => $this->session->consumeFlash(),
+            'csrfToken'          => $this->session->getCsrfToken(),
+            'isEdit'             => $isEdit,
+            'chest'              => $chest,
+            'formData'           => $formData,
+            'errors'             => $errors,
+            'storageTypeOptions' => StorageTypeRegistry::options(),
+            'storageTypeDetails' => StorageTypeRegistry::detailedOptions(),
+            'chestTypeOptions'   => ChestType::options(),
+            'existingLocations'  => $this->chestRepository->findDistinctLocations(true),
         ], $statusCode);
     }
 

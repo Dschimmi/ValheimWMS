@@ -164,6 +164,7 @@ $buildBookingsUrl = static function (array $overrides = []) use ($view, $activeM
                             data-endpoint="<?= $view->e($view->url('/api/search/chests')) ?>"
                             data-mode="select"
                             data-min-chars="0"
+                            data-quick-create="chest"
                         >
                             <input
                                 type="hidden"
@@ -212,6 +213,7 @@ $buildBookingsUrl = static function (array $overrides = []) use ($view, $activeM
                             data-endpoint="<?= $view->e($view->url('/api/search/chests')) ?>"
                             data-mode="select"
                             data-min-chars="0"
+                            data-quick-create="chest"
                         >
                             <input
                                 type="hidden"
@@ -259,6 +261,7 @@ $buildBookingsUrl = static function (array $overrides = []) use ($view, $activeM
                             data-endpoint="<?= $view->e($view->url('/api/search/chests')) ?>"
                             data-mode="select"
                             data-min-chars="0"
+                            data-quick-create="chest"
                         >
                             <input
                                 type="hidden"

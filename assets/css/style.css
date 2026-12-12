@@ -1412,3 +1412,38 @@ textarea.form-control {
         padding-top: 0;
     }
 }
+
+/* ==========================================================================
+   v0.7.3.1: Breiter Kisten-Dialog & Inline-Korrekturformular in Einlagerung
+   ========================================================================== */
+
+.modal-dialog--wide {
+    width: min(760px, calc(100vw - 2rem));
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.rapid-correct-form {
+    margin-bottom: 0.9rem;
+    padding: 0.85rem 1rem;
+    background-color: var(--bg-surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+}
+
+.rapid-correct-form[hidden] {
+    display: none;
+}
+
+.rapid-correct-grid {
+    display: grid;
+    grid-template-columns: minmax(220px, 2fr) minmax(140px, 1fr) auto;
+    gap: 0.85rem;
+    align-items: end;
+}
+
+@media (max-width: 960px) {
+    .rapid-correct-grid {
+        grid-template-columns: 1fr;
+    }
+}

@@ -140,8 +140,30 @@ final class SearchController
         $query = trim((string) ($_GET['q'] ?? ''));
         $limit = $this->parseLimit($_GET['limit'] ?? null);
         $includeInactive = ((string) ($_GET['include_inactive'] ?? '0')) === '1';
+        $putawayOnly = ((string) ($_GET['putaway_only'] ?? '0')) === '1';
+
+        $rawExclude = isset($_GET['exclude_chest_id']) && is_string($_GET['exclude_chest_id'])
+            ? trim($_GET['exclude_chest_id'])
+            : '';
+        $excludeChestId = ($rawExclude !== '' && ctype_digit($rawExclude)) ? (int) $rawExclude : null;
 
         $chests = $this->chestRepository->findAll($includeInactive);
+        if ($putawayOnly || $excludeChestId !== null) {
+            $chests = array_values(array_filter(
+                $chests,
+                static function (Chest $chest) use ($putawayOnly, $excludeChestId): bool {
+                    if ($excludeChestId !== null && $chest->id === $excludeChestId) {
+                        return false;
+                    }
+                    if ($putawayOnly && !$chest->storageType->allowsDirectPutaway()) {
+                        return false;
+                    }
+
+                    return true;
+                }
+            ));
+        }
+
         $ranked = $this->smartSearch->rank(
             $chests,
             $query,
@@ -253,6 +275,9 @@ final class SearchController
         if ($chest->location !== null) {
             $parts[] = $chest->location;
         }
+        if (!$chest->storageType->isStandard()) {
+            $parts[] = $chest->storageType->label();
+        }
         $parts[] = $chest->typeSummary();
         $parts[] = sprintf('%d/%d Slots', $chest->usedSlots, $chest->slotCapacity);
 
@@ -264,6 +289,7 @@ final class SearchController
             'sublabel'  => implode(' · ', $parts),
             'meta'      => number_format($chest->totalUnits, 0, ',', '.') . ' Stk.',
             'url'       => $this->view->url('/chests/' . $chest->id),
+            'freeSlots' => $chest->freeSlots(),
         ];
     }
 

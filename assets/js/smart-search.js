@@ -18,8 +18,8 @@
      *
      * @returns {{open: (initialName: string, returnFocusEl: HTMLElement, onCreated: (item: any) => void) => void}|null}
      */
-    function createQuickCreateItemHandler() {
-        const dialog = document.querySelector('[data-quick-create-dialog="item"]');
+    function createQuickCreateHandler(entityType, payloadKey) {
+        const dialog = document.querySelector(`[data-quick-create-dialog="${entityType}"]`);
         if (!(dialog instanceof HTMLDialogElement)) {
             return null;
         }
@@ -132,26 +132,26 @@
                 });
 
                 const payload = await response.json().catch(() => null);
-                if (!response.ok || !payload || !payload.ok || !payload.item) {
+                if (!response.ok || !payload || !payload.ok || !payload[payloadKey]) {
                     setGeneralError(
                         payload && payload.message
                             ? String(payload.message)
-                            : 'Das Item konnte nicht gespeichert werden.'
+                            : 'Der Eintrag konnte nicht gespeichert werden.'
                     );
                     applyFieldErrors(payload ? payload.errors : null);
                     return;
                 }
 
                 const callback = activeCallback;
-                const createdItem = payload.item;
+                const createdEntity = payload[payloadKey];
                 activeCallback = null;
                 closeDialog(false);
 
                 if (typeof callback === 'function') {
-                    callback(createdItem);
+                    callback(createdEntity);
                 }
             } catch {
-                setGeneralError('Netzwerkfehler beim Anlegen des Items.');
+                setGeneralError('Netzwerkfehler beim Speichern.');
             } finally {
                 isSubmitting = false;
                 if (submitBtn instanceof HTMLButtonElement) {
@@ -222,7 +222,7 @@
      *
      * @param {HTMLElement} container
      */
-    function initSmartSearch(container, quickCreateItemHandler) {
+    function initSmartSearch(container, quickCreateHandlers) {
         const input = container.querySelector('[data-smart-search-input]');
         const listbox = container.querySelector('[data-smart-search-list]');
         const hiddenValueInput = container.querySelector('[data-smart-search-value]');
@@ -240,9 +240,11 @@
         const minChars = Number.parseInt(container.dataset.minChars || (mode === 'select' ? '0' : '1'), 10);
         const limit = Number.parseInt(container.dataset.limit || '8', 10);
         const showTypeBadge = container.dataset.showType === '1' || mode === 'navigate';
-        const quickCreateEnabled = container.dataset.quickCreate === 'item'
-            && mode === 'select'
-            && quickCreateItemHandler !== null;
+        const quickCreateType = container.dataset.quickCreate || '';
+        const activeQuickCreateHandler = (quickCreateType !== '' && mode === 'select' && quickCreateHandlers)
+            ? (quickCreateHandlers[quickCreateType] || null)
+            : null;
+        const quickCreateEnabled = activeQuickCreateHandler !== null;
 
         instanceCounter += 1;
         const idPrefix = listbox.id || `smart-search-list-${instanceCounter}`;
@@ -331,13 +333,13 @@
         }
 
         function triggerQuickCreate(queryText) {
-            if (!quickCreateEnabled || !quickCreateItemHandler) {
+            if (!quickCreateEnabled || !activeQuickCreateHandler) {
                 return;
             }
 
             closeList();
-            quickCreateItemHandler.open(queryText, input, (createdItem) => {
-                selectResult(createdItem);
+            activeQuickCreateHandler.open(queryText, input, (createdEntity) => {
+                selectResult(createdEntity);
             });
         }
 
@@ -439,9 +441,10 @@
                 const createMain = document.createElement('div');
                 createMain.className = 'smart-search__main';
 
+                const entityNoun = quickCreateType === 'chest' ? 'Lagerplatz' : 'Item';
                 const createLabel = document.createElement('span');
                 createLabel.className = 'smart-search__label smart-search__label--create';
-                createLabel.textContent = `+ Item „${createQuery}“ neu anlegen`;
+                createLabel.textContent = `+ ${entityNoun} „${createQuery}“ neu anlegen`;
                 createMain.appendChild(createLabel);
 
                 const createSub = document.createElement('span');
@@ -501,6 +504,12 @@
             requestUrl.searchParams.set('limit', String(limit));
             if (shouldIncludeInactive()) {
                 requestUrl.searchParams.set('include_inactive', '1');
+            }
+            if (container.dataset.putawayOnly === '1') {
+                requestUrl.searchParams.set('putaway_only', '1');
+            }
+            if (container.dataset.excludeChestId) {
+                requestUrl.searchParams.set('exclude_chest_id', container.dataset.excludeChestId);
             }
 
             try {
@@ -683,11 +692,14 @@
     }
 
     document.addEventListener('DOMContentLoaded', () => {
-        const quickCreateItemHandler = createQuickCreateItemHandler();
+        const quickCreateHandlers = {
+            item: createQuickCreateHandler('item', 'item'),
+            chest: createQuickCreateHandler('chest', 'chest'),
+        };
 
         document.querySelectorAll('[data-smart-search]').forEach((el) => {
             if (el instanceof HTMLElement) {
-                initSmartSearch(el, quickCreateItemHandler);
+                initSmartSearch(el, quickCreateHandlers);
             }
         });
     });

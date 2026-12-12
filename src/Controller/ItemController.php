@@ -41,10 +41,41 @@ final class ItemController
             : '';
         $categoryFilter = $categoryRaw !== '' ? ItemCategory::tryFromInput($categoryRaw) : null;
         $showInactive = ((string) ($_GET['inactive'] ?? '0')) === '1';
+        $stockStatus = match (strtolower(trim((string) ($_GET['stock_status'] ?? 'all')))) {
+            'low'  => 'low',
+            'full' => 'full',
+            default => 'all',
+        };
 
         $items = $this->itemRepository->findAll($showInactive, $categoryFilter, true);
+
+        $lowStockTotal = 0;
+        $fullStockTotal = 0;
+        $statusFiltered = [];
+
+        foreach ($items as $item) {
+            $isLow = $item->isActive && $item->isBelowMinStock();
+            $isFull = $item->isActive && $item->isAtOrAboveMaxStock();
+
+            if ($isLow) {
+                $lowStockTotal++;
+            }
+            if ($isFull) {
+                $fullStockTotal++;
+            }
+
+            if ($stockStatus === 'low' && !$isLow) {
+                continue;
+            }
+            if ($stockStatus === 'full' && !$isFull) {
+                continue;
+            }
+
+            $statusFiltered[] = $item;
+        }
+
         $rankedItems = $this->smartSearch->rank(
-            $items,
+            $statusFiltered,
             $query,
             static fn (Item $item): string => $item->name,
             static fn (Item $item): array => $item->searchableSecondaryTexts()
@@ -55,11 +86,14 @@ final class ItemController
             'flash'           => $this->session->consumeFlash(),
             'csrfToken'       => $this->session->getCsrfToken(),
             'items'           => $rankedItems,
+            'lowStockTotal'   => $lowStockTotal,
+            'fullStockTotal'  => $fullStockTotal,
             'categoryOptions' => ItemCategory::options(),
             'filters'         => [
-                'q'        => $query,
-                'category' => $categoryFilter?->value ?? '',
-                'inactive' => $showInactive,
+                'q'            => $query,
+                'category'     => $categoryFilter?->value ?? '',
+                'stock_status' => $stockStatus,
+                'inactive'     => $showInactive,
             ],
         ]);
     }
@@ -169,7 +203,9 @@ final class ItemController
             name: $data['name'],
             category: $data['category'],
             stackSize: $data['stackSize'],
-            notes: $data['notes']
+            notes: $data['notes'],
+            minStock: $data['minStock'],
+            maxStock: $data['maxStock']
         );
 
         $this->session->setFlash(
@@ -209,6 +245,8 @@ final class ItemController
                 'name'       => $item->name,
                 'category'   => $item->category->value,
                 'stack_size' => (string) $item->stackSize,
+                'min_stock'  => $item->minStock !== null ? (string) $item->minStock : '',
+                'max_stock'  => $item->maxStock !== null ? (string) $item->maxStock : '',
                 'notes'      => $item->notes ?? '',
             ],
             errors: [],
@@ -262,7 +300,10 @@ final class ItemController
             name: $data['name'],
             category: $data['category'],
             stackSize: $data['stackSize'],
-            notes: $data['notes']
+            notes: $data['notes'],
+            minStock: $data['minStock'],
+            maxStock: $data['maxStock'],
+            updateStockLimits: true
         );
 
         $this->session->setFlash(
@@ -361,7 +402,9 @@ final class ItemController
             name: $data['name'],
             category: $data['category'],
             stackSize: $data['stackSize'],
-            notes: $data['notes']
+            notes: $data['notes'],
+            minStock: $data['minStock'],
+            maxStock: $data['maxStock']
         );
 
         $this->sendJson([
@@ -395,7 +438,7 @@ final class ItemController
     }
 
     /**
-     * Validiert die POST-Eingaben gemeinsam für Anlegen und Bearbeiten.
+     * Validiert die POST-Eingaben gemeinsam für Anlegen, Bearbeiten und Inline-Quick-Create.
      *
      * @param array<string, mixed> $post
      * @return array{
@@ -403,6 +446,8 @@ final class ItemController
      *         name: string,
      *         category: string,
      *         stack_size: string,
+     *         min_stock: string,
+     *         max_stock: string,
      *         notes: string
      *     },
      *     errors: array<string, string>,
@@ -410,6 +455,8 @@ final class ItemController
      *         name: string,
      *         category: ItemCategory,
      *         stackSize: int,
+     *         minStock: ?int,
+     *         maxStock: ?int,
      *         notes: ?string
      *     }|null
      * }
@@ -420,6 +467,8 @@ final class ItemController
             'name'       => trim((string) ($post['name'] ?? '')),
             'category'   => trim((string) ($post['category'] ?? ItemCategory::ROHSTOFF->value)),
             'stack_size' => trim((string) ($post['stack_size'] ?? '')),
+            'min_stock'  => trim((string) ($post['min_stock'] ?? '')),
+            'max_stock'  => trim((string) ($post['max_stock'] ?? '')),
             'notes'      => trim((string) ($post['notes'] ?? '')),
         ];
 
@@ -454,6 +503,38 @@ final class ItemController
             }
         }
 
+        $minStock = null;
+        if ($formData['min_stock'] !== '') {
+            if (!ctype_digit($formData['min_stock'])) {
+                $errors['min_stock'] = 'Der Mindestbestand muss eine ganze Zahl ab 0 sein (oder leer).';
+            } else {
+                $parsedMin = (int) $formData['min_stock'];
+                if ($parsedMin > 1_000_000_000) {
+                    $errors['min_stock'] = 'Der Mindestbestand darf maximal 1.000.000.000 betragen.';
+                } else {
+                    $minStock = $parsedMin;
+                }
+            }
+        }
+
+        $maxStock = null;
+        if ($formData['max_stock'] !== '') {
+            if (!ctype_digit($formData['max_stock'])) {
+                $errors['max_stock'] = 'Der Maximalbestand muss eine ganze Zahl ab 0 sein (oder leer).';
+            } else {
+                $parsedMax = (int) $formData['max_stock'];
+                if ($parsedMax > 1_000_000_000) {
+                    $errors['max_stock'] = 'Der Maximalbestand darf maximal 1.000.000.000 betragen.';
+                } else {
+                    $maxStock = $parsedMax;
+                }
+            }
+        }
+
+        if ($minStock !== null && $maxStock !== null && $maxStock < $minStock) {
+            $errors['max_stock'] = 'Der Maximalbestand darf nicht kleiner als der Mindestbestand sein.';
+        }
+
         if ($formData['notes'] !== '' && mb_strlen($formData['notes'], 'UTF-8') > 255) {
             $errors['notes'] = 'Die Notiz darf maximal 255 Zeichen lang sein.';
         }
@@ -473,6 +554,8 @@ final class ItemController
                 'name'      => $formData['name'],
                 'category'  => $category,
                 'stackSize' => $stackSize,
+                'minStock'  => $minStock,
+                'maxStock'  => $maxStock,
                 'notes'     => $formData['notes'] !== '' ? $formData['notes'] : null,
             ],
         ];
@@ -485,6 +568,8 @@ final class ItemController
      *     name: string,
      *     category: string,
      *     stack_size: string,
+     *     min_stock: string,
+     *     max_stock: string,
      *     notes: string
      * } $formData
      * @param array<string, string> $errors

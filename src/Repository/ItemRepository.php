@@ -7,34 +7,21 @@ namespace ValheimWms\Repository;
 use ValheimWms\Core\Database;
 use ValheimWms\Model\Item;
 use ValheimWms\Model\ItemCategory;
+use ValheimWms\Model\StorageType\StorageTypeRegistry;
 
 /**
- * Datenbank-Repository für Items (`items`) inklusive Gesamtbestand und Fundorten.
+ * Datenbank-Repository für Items (`items`) inklusive Gesamtbestand, Bestandsgrenzen und Fundorten.
  */
 final class ItemRepository
 {
-    private const BASE_SELECT_SQL = <<<'SQL'
-        SELECT
-            i.`id`,
-            i.`name`,
-            i.`category`,
-            i.`stack_size`,
-            i.`notes`,
-            i.`is_active`,
-            i.`created_at`,
-            i.`updated_at`,
-            COALESCE(SUM(cs.`quantity`), 0) AS `total_qty`,
-            COUNT(CASE WHEN cs.`quantity` > 0 THEN 1 END) AS `chest_count`
-        FROM `items` i
-        LEFT JOIN `chest_stocks` cs ON cs.`item_id` = i.`id`
-    SQL;
-
     private const BASE_GROUP_BY_SQL = <<<'SQL'
         GROUP BY
             i.`id`,
             i.`name`,
             i.`category`,
             i.`stack_size`,
+            i.`min_stock`,
+            i.`max_stock`,
             i.`notes`,
             i.`is_active`,
             i.`created_at`,
@@ -72,7 +59,7 @@ final class ItemRepository
         }
 
         $whereSql = $conditions !== [] ? ' WHERE ' . implode(' AND ', $conditions) : '';
-        $sql = self::BASE_SELECT_SQL . $whereSql . ' ' . self::BASE_GROUP_BY_SQL . ' ORDER BY i.`name` ASC';
+        $sql = $this->buildBaseSelectSql() . $whereSql . ' ' . self::BASE_GROUP_BY_SQL . ' ORDER BY i.`name` ASC';
 
         $rows = $this->db->fetchAll($sql, $params);
 
@@ -89,7 +76,7 @@ final class ItemRepository
      */
     public function findById(int $id, bool $withLocations = true): ?Item
     {
-        $sql = self::BASE_SELECT_SQL . ' WHERE i.`id` = :id ' . self::BASE_GROUP_BY_SQL . ' LIMIT 1';
+        $sql = $this->buildBaseSelectSql() . ' WHERE i.`id` = :id ' . self::BASE_GROUP_BY_SQL . ' LIMIT 1';
         $row = $this->db->fetchOne($sql, ['id' => $id]);
 
         if ($row === null) {
@@ -145,15 +132,19 @@ final class ItemRepository
         string $name,
         ItemCategory $category,
         int $stackSize,
-        ?string $notes
+        ?string $notes,
+        ?int $minStock = null,
+        ?int $maxStock = null
     ): int {
         $this->db->execute(
-            'INSERT INTO `items` (`name`, `category`, `stack_size`, `notes`, `is_active`)
-             VALUES (:name, :category, :stack_size, :notes, 1)',
+            'INSERT INTO `items` (`name`, `category`, `stack_size`, `min_stock`, `max_stock`, `notes`, `is_active`)
+             VALUES (:name, :category, :stack_size, :min_stock, :max_stock, :notes, 1)',
             [
                 'name'       => trim($name),
                 'category'   => $category->value,
                 'stack_size' => max(1, $stackSize),
+                'min_stock'  => $minStock !== null ? max(0, $minStock) : null,
+                'max_stock'  => $maxStock !== null ? max(0, $maxStock) : null,
                 'notes'      => $this->normalizeOptionalString($notes),
             ]
         );
@@ -163,14 +154,43 @@ final class ItemRepository
 
     /**
      * Aktualisiert die Stammdaten eines bestehenden Items.
+     *
+     * Bei `$updateStockLimits = false` (z. B. Online-Importer) bleiben gepflegte
+     * `min_stock`-/`max_stock`-Grenzen unangetastet.
      */
     public function update(
         int $id,
         string $name,
         ItemCategory $category,
         int $stackSize,
-        ?string $notes
+        ?string $notes,
+        ?int $minStock = null,
+        ?int $maxStock = null,
+        bool $updateStockLimits = false
     ): void {
+        if ($updateStockLimits) {
+            $this->db->execute(
+                'UPDATE `items`
+                 SET `name`       = :name,
+                     `category`   = :category,
+                     `stack_size` = :stack_size,
+                     `min_stock`  = :min_stock,
+                     `max_stock`  = :max_stock,
+                     `notes`      = :notes
+                 WHERE `id` = :id',
+                [
+                    'id'         => $id,
+                    'name'       => trim($name),
+                    'category'   => $category->value,
+                    'stack_size' => max(1, $stackSize),
+                    'min_stock'  => $minStock !== null ? max(0, $minStock) : null,
+                    'max_stock'  => $maxStock !== null ? max(0, $maxStock) : null,
+                    'notes'      => $this->normalizeOptionalString($notes),
+                ]
+            );
+            return;
+        }
+
         $this->db->execute(
             'UPDATE `items`
              SET `name`       = :name,
@@ -297,6 +317,40 @@ final class ItemRepository
         }
 
         return $hydrated;
+    }
+
+    /**
+     * Erzeugt das Basis-SELECT inklusive dynamischer `regular_qty`-Summe über `StorageTypeRegistry::stockLimitIds()`.
+     */
+    private function buildBaseSelectSql(): string
+    {
+        $limitIds = StorageTypeRegistry::stockLimitIds();
+        $regularExpr = $limitIds !== []
+            ? sprintf(
+                'COALESCE(SUM(CASE WHEN c.`is_active` = 1 AND c.`storage_type` IN (%s) THEN cs.`quantity` ELSE 0 END), 0)',
+                implode(', ', $limitIds)
+            )
+            : '0';
+
+        return <<<SQL
+            SELECT
+                i.`id`,
+                i.`name`,
+                i.`category`,
+                i.`stack_size`,
+                i.`min_stock`,
+                i.`max_stock`,
+                i.`notes`,
+                i.`is_active`,
+                i.`created_at`,
+                i.`updated_at`,
+                COALESCE(SUM(cs.`quantity`), 0) AS `total_qty`,
+                {$regularExpr} AS `regular_qty`,
+                COUNT(CASE WHEN cs.`quantity` > 0 THEN 1 END) AS `chest_count`
+            FROM `items` i
+            LEFT JOIN `chest_stocks` cs ON cs.`item_id` = i.`id`
+            LEFT JOIN `chests` c        ON c.`id` = cs.`chest_id`
+        SQL;
     }
 
     private function normalizeOptionalString(?string $value): ?string

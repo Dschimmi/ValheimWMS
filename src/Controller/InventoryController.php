@@ -502,16 +502,33 @@ final class InventoryController
             return;
         }
 
-        $toChestId = $this->parsePositiveInt($_POST['to_chest_id'] ?? null);
+        $rawToChestId = trim((string) ($_POST['to_chest_id'] ?? ''));
+        $rawToChestLabel = trim((string) ($_POST['to_chest_label'] ?? ''));
+        $toChest = $this->resolveActiveChest($rawToChestId, $rawToChestLabel);
         $itemId = $this->parsePositiveInt($_POST['item_id'] ?? null);
         $rawTransferQty = trim((string) ($_POST['transfer_qty'] ?? ''));
         $rawTargetFinalQty = trim((string) ($_POST['target_final_qty'] ?? ''));
 
-        if ($fromChestId === null || $toChestId === null || $itemId === null) {
-            $this->session->setFlash('error', 'Ungültige Auswahl für Quelle, Ziel oder Item.');
+        if ($fromChestId === null || $toChest === null || $itemId === null) {
+            $this->session->setFlash('error', 'Bitte wähle eine gültige aktive Zielkiste aus.');
             $this->redirect($returnPath);
             return;
         }
+
+        if (!$toChest->storageType->allowsDirectPutaway()) {
+            $this->session->setFlash(
+                'error',
+                sprintf(
+                    'In den Lagerplatz „%s“ (%s) darf nicht regulär eingelagert werden.',
+                    $toChest->name,
+                    $toChest->storageType->label()
+                )
+            );
+            $this->redirect($returnPath);
+            return;
+        }
+
+        $toChestId = $toChest->id;
 
         if ($rawTransferQty === '' || !ctype_digit($rawTransferQty) || (int) $rawTransferQty < 1) {
             $this->session->setFlash('error', 'Die Umbuchungsmenge muss eine ganze Zahl größer als 0 sein.');
@@ -578,6 +595,113 @@ final class InventoryController
             );
         }
 
+        $this->redirect($returnPath);
+    }
+
+    /**
+     * Korrigiert einen Erfassungsfehler (Item tauschen, Menge anpassen oder auf 0 setzen)
+     * direkt aus der Einlagerungsliste heraus (ADR-0006).
+     *
+     * POST /inventory/rapid/correct
+     */
+    public function correctRapidItem(): void
+    {
+        $scope = $this->normalizeRapidScope((string) ($_POST['scope'] ?? 'chest'));
+        $location = isset($_POST['location']) && is_string($_POST['location']) ? trim($_POST['location']) : '';
+        $stepRaw = isset($_POST['step']) && is_string($_POST['step']) ? trim($_POST['step']) : '0';
+        $step = ctype_digit($stepRaw) ? (int) $stepRaw : 0;
+
+        $chestId = $this->parsePositiveInt($_POST['chest_id'] ?? null);
+        $returnPath = $this->buildRapidReturnPath(
+            $scope !== '' ? $scope : 'chest',
+            $location,
+            $chestId !== null ? (string) $chestId : '',
+            $step,
+            true
+        );
+
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->session->setFlash('error', 'Ungültiges Sicherheitstoken (CSRF). Bitte erneut versuchen.');
+            $this->redirect($returnPath);
+            return;
+        }
+
+        $oldItemId = $this->parsePositiveInt($_POST['old_item_id'] ?? null);
+        $rawNewItemId = trim((string) ($_POST['new_item_id'] ?? ''));
+        $rawNewItemLabel = trim((string) ($_POST['new_item_label'] ?? ''));
+        $rawNewQty = trim((string) ($_POST['new_qty'] ?? ''));
+
+        if ($chestId === null || $oldItemId === null) {
+            $this->session->setFlash('error', 'Ungültige Angaben für Lagerplatz oder Item.');
+            $this->redirect($returnPath);
+            return;
+        }
+
+        if ($rawNewQty === '' || !ctype_digit($rawNewQty)) {
+            $this->session->setFlash('error', 'Die korrigierte Menge muss eine ganze Zahl ab 0 sein.');
+            $this->redirect($returnPath);
+            return;
+        }
+
+        // Wenn kein neues Item angegeben wurde, bleibt das bisherige Item erhalten
+        $newItemId = $oldItemId;
+        if ($rawNewItemId !== '' || $rawNewItemLabel !== '') {
+            $resolvedNew = $this->resolveActiveItem($rawNewItemId, $rawNewItemLabel);
+            if ($resolvedNew === null) {
+                $this->session->setFlash(
+                    'error',
+                    'Das gewählte Ziel-Item existiert nicht oder ist deaktiviert. Bitte aus der Vorschlagsliste wählen.'
+                );
+                $this->redirect($returnPath);
+                return;
+            }
+            $newItemId = $resolvedNew->id;
+        }
+
+        try {
+            $res = $this->inventoryService->replaceOrAdjustRapidItem(
+                chestId: $chestId,
+                oldItemId: $oldItemId,
+                newItemId: $newItemId,
+                newQuantity: (int) $rawNewQty
+            );
+        } catch (DomainException $e) {
+            $this->session->setFlash('error', $e->getMessage());
+            $this->redirect($returnPath);
+            return;
+        }
+
+        if ($res['replaced']) {
+            $message = sprintf(
+                'Erfassungsfehler korrigiert (Beleg #%d): „%s“ durch „%s“ ersetzt (neuer Bestand in „%s“: %s Stk.).',
+                $res['bookingId'],
+                $res['oldItemName'],
+                $res['newItemName'],
+                $res['chestName'],
+                number_format($res['finalNewQty'], 0, ',', '.')
+            );
+        } elseif ($res['finalNewQty'] === 0) {
+            $message = sprintf(
+                'Position entfernt (Beleg #%d): „%s“ in „%s“ auf 0 gesetzt.',
+                $res['bookingId'],
+                $res['oldItemName'],
+                $res['chestName']
+            );
+        } else {
+            $message = sprintf(
+                'Menge korrigiert (Beleg #%d): „%s“ in „%s“ auf %s Stk. angepasst.',
+                $res['bookingId'],
+                $res['oldItemName'],
+                $res['chestName'],
+                number_format($res['finalNewQty'], 0, ',', '.')
+            );
+        }
+
+        $this->session->setFlash('success', $message);
         $this->redirect($returnPath);
     }
 
@@ -695,8 +819,7 @@ final class InventoryController
 
         $existingStockItems = [];
         $putawayItems = [];
-        $putawaySuggestions = [];
-        $otherActiveChests = [];
+        $putawayPlans = [];
 
         if ($currentChest !== null) {
             $rawStocks = $this->chestRepository->findStockItemsByChestId($currentChest->id);
@@ -719,23 +842,12 @@ final class InventoryController
 
             if ($isDoneView) {
                 $putawayItems = $existingStockItems;
-                $putawaySuggestions = $this->putawayService->suggestForChest($currentChest->id, $putawayItems);
-
-                foreach (
-                    $this->smartSearch->rank(
-                        $this->chestRepository->findAll(false),
-                        '',
-                        static fn (Chest $c): string => $c->name
-                    ) as $candidateChest
-                ) {
-                    if ($candidateChest->id !== $currentChest->id) {
-                        $otherActiveChests[] = $candidateChest;
-                    }
-                }
+                $putawayPlans = $this->putawayService->suggestForChest($currentChest->id, $putawayItems);
             }
         }
 
         $locations = $this->chestRepository->findDistinctLocations(false);
+        $existingLocations = $this->chestRepository->findDistinctLocations(true);
         $activeChestCount = count($this->chestRepository->findAll(false));
 
         $this->view->renderResponse('inventory/rapid', [
@@ -749,6 +861,7 @@ final class InventoryController
             'location'           => $location,
             'chestLabelInput'    => $chestLabelInput,
             'locations'          => $locations,
+            'existingLocations'  => $existingLocations,
             'activeChestCount'   => $activeChestCount,
             'queue'              => $queue,
             'step'               => $safeStep,
@@ -760,8 +873,7 @@ final class InventoryController
             'zeroMissing'        => $zeroMissing,
             'referenceNote'      => $referenceNote,
             'putawayItems'       => $putawayItems,
-            'putawaySuggestions' => $putawaySuggestions,
-            'otherActiveChests'  => $otherActiveChests,
+            'putawayPlans'       => $putawayPlans,
             'errors'             => $errors,
         ], $statusCode);
     }

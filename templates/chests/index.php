@@ -154,6 +154,14 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['location'] !== '' || $filte
                                         <?php if ($chest->code !== null): ?>
                                             <code class="code-inline"><?= $view->e($chest->code) ?></code>
                                         <?php endif; ?>
+                                        <?php if (!$chest->storageType->isStandard()): ?>
+                                            <span
+                                                class="badge <?= $view->e($chest->storageType->badgeClass()) ?>"
+                                                title="<?= $view->e($chest->storageType->description()) ?>"
+                                            >
+                                                <?= $view->e($chest->storageType->label()) ?>
+                                            </span>
+                                        <?php endif; ?>
                                     </div>
                                     <?php if ($chest->notes !== null): ?>
                                         <div class="table-cell-sub text-muted">

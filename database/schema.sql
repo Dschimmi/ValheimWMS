@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS `chests` (
     `location` VARCHAR(100) DEFAULT NULL COMMENT 'Standort / Raum / Sektor',
     `chest_type` ENUM('HOLZ', 'PERSOENLICH', 'VERSTAERKT', 'SCHWARZMETALL', 'SONSTIGE')
         NOT NULL DEFAULT 'HOLZ',
+    `storage_type` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0=Standard, 1=Vernichter, 2=Sperrlager, 3=Wareneingang',
     `chest_count` SMALLINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Anzahl physischer Kisten an diesem Lagerplatz',
     `slot_capacity` SMALLINT UNSIGNED NOT NULL DEFAULT 10 COMMENT 'Gesamt-Slotkapazitaet aller Kisten dieses Lagerplatzes',
     `notes` TEXT DEFAULT NULL,
@@ -28,7 +29,8 @@ CREATE TABLE IF NOT EXISTS `chests` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_chests_name` (`name`),
     UNIQUE KEY `uq_chests_code` (`code`),
-    KEY `idx_chests_active_name` (`is_active`, `name`)
+    KEY `idx_chests_active_name` (`is_active`, `name`),
+    KEY `idx_chests_active_storage_type` (`is_active`, `storage_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
@@ -50,6 +52,8 @@ CREATE TABLE IF NOT EXISTS `items` (
         'SONSTIGES'
     ) NOT NULL DEFAULT 'ROHSTOFF',
     `stack_size` SMALLINT UNSIGNED NOT NULL DEFAULT 50,
+    `min_stock` INT UNSIGNED DEFAULT NULL COMMENT 'Optionaler Mindestbestand (Nachschub-Warnung)',
+    `max_stock` INT UNSIGNED DEFAULT NULL COMMENT 'Optionaler Maximalbestand (Ueberschuss -> Vernichter)',
     `notes` VARCHAR(255) DEFAULT NULL,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -226,6 +230,7 @@ SELECT
     c.`name` AS `chest_name`,
     c.`location` AS `chest_location`,
     c.`is_active` AS `chest_is_active`,
+    c.`storage_type` AS `chest_storage_type`,
     cs.`item_id`,
     i.`name` AS `item_name`,
     i.`category` AS `item_category`,
@@ -239,7 +244,7 @@ INNER JOIN `items` i  ON i.`id` = cs.`item_id`
 WHERE cs.`quantity` > 0;
 
 -- ----------------------------------------------------------------------------
--- VIEW 2: Gesamtbestand pro Item ueber alle Kisten (aus Saldentabelle chest_stocks)
+-- VIEW 2: Gesamtbestand pro Item ueber alle Kisten (inkl. regulaerem Bestand storage_type=0)
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE VIEW `v_item_total_stock` AS
 SELECT
@@ -247,14 +252,23 @@ SELECT
     i.`name` AS `item_name`,
     i.`category` AS `item_category`,
     i.`stack_size` AS `item_stack_size`,
+    i.`min_stock` AS `item_min_stock`,
+    i.`max_stock` AS `item_max_stock`,
     i.`is_active` AS `item_is_active`,
     CAST(COALESCE(SUM(cs.`quantity`), 0) AS UNSIGNED) AS `total_qty`,
+    CAST(
+        COALESCE(SUM(CASE WHEN c.`is_active` = 1 AND c.`storage_type` = 0 THEN cs.`quantity` ELSE 0 END), 0)
+        AS UNSIGNED
+    ) AS `regular_qty`,
     COUNT(CASE WHEN cs.`quantity` > 0 THEN 1 END) AS `chest_count`
 FROM `items` i
 LEFT JOIN `chest_stocks` cs ON cs.`item_id` = i.`id`
+LEFT JOIN `chests` c        ON c.`id` = cs.`chest_id`
 GROUP BY
     i.`id`,
     i.`name`,
     i.`category`,
     i.`stack_size`,
+    i.`min_stock`,
+    i.`max_stock`,
     i.`is_active`;

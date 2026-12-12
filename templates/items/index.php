@@ -8,19 +8,59 @@ declare(strict_types=1);
  * @var \ValheimWms\Core\View $view
  * @var string $csrfToken
  * @var list<\ValheimWms\Model\Item> $items
+ * @var int $lowStockTotal
+ * @var int $fullStockTotal
  * @var array<string, string> $categoryOptions
- * @var array{q: string, category: string, inactive: bool} $filters
+ * @var array{q: string, category: string, stock_status: 'all'|'low'|'full', inactive: bool} $filters
  */
 
 $count = count($items);
 $countLabel = $count === 1 ? '1 Item' : number_format($count, 0, ',', '.') . ' Items';
-$hasActiveFilter = $filters['q'] !== '' || $filters['category'] !== '' || $filters['inactive'];
+$hasActiveFilter = $filters['q'] !== ''
+    || $filters['category'] !== ''
+    || $filters['stock_status'] !== 'all'
+    || $filters['inactive'];
+
+/**
+ * Erzeugt eine /items-URL unter Beibehaltung der übrigen Filterparameter.
+ *
+ * @param array<string, string|null> $overrides
+ */
+$buildItemsUrl = static function (array $overrides = []) use ($view, $filters): string {
+    $query = [
+        'q'            => $filters['q'] !== '' ? $filters['q'] : null,
+        'category'     => $filters['category'] !== '' ? $filters['category'] : null,
+        'stock_status' => $filters['stock_status'] !== 'all' ? $filters['stock_status'] : null,
+        'inactive'     => $filters['inactive'] ? '1' : null,
+    ];
+
+    foreach ($overrides as $k => $v) {
+        $query[$k] = $v;
+    }
+
+    $filtered = array_filter(
+        $query,
+        static fn (mixed $v): bool => $v !== null && $v !== ''
+    );
+
+    $base = $view->url('/items');
+
+    return $filtered === [] ? $base : $base . '?' . http_build_query($filtered);
+};
 ?>
 
 <section class="page-header" aria-labelledby="items-heading">
     <div class="page-header-text">
         <h1 id="items-heading">Items</h1>
-        <p class="page-subtitle"><?= $view->e($countLabel) ?> angezeigt</p>
+        <p class="page-subtitle">
+            <?= $view->e($countLabel) ?> angezeigt
+            <?php if ($lowStockTotal > 0): ?>
+                · <strong><?= $view->e(number_format($lowStockTotal, 0, ',', '.')) ?></strong> Nachschub nötig
+            <?php endif; ?>
+            <?php if ($fullStockTotal > 0): ?>
+                · <strong><?= $view->e(number_format($fullStockTotal, 0, ',', '.')) ?></strong> genug auf Lager
+            <?php endif; ?>
+        </p>
     </div>
     <div>
         <a class="btn btn--primary" href="<?= $view->e($view->url('/items/create')) ?>">
@@ -31,6 +71,9 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['category'] !== '' || $filte
 
 <section class="section" aria-label="Items filtern und suchen">
     <form class="card filter-bar" method="get" action="<?= $view->e($view->url('/items')) ?>">
+        <?php if ($filters['stock_status'] !== 'all'): ?>
+            <input type="hidden" name="stock_status" value="<?= $view->e($filters['stock_status']) ?>">
+        <?php endif; ?>
         <div class="filter-bar__grid">
             <div class="form-group filter-bar__search">
                 <label class="form-label" for="item-search">Intelligente Suche</label>
@@ -108,6 +151,33 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['category'] !== '' || $filte
 
 <section class="section" aria-label="Liste der Items">
     <div class="card">
+        <div class="card-header">
+            <h2 class="card-title">Item-Katalog</h2>
+            <nav class="mode-tabs" aria-label="Bestandsgrenzen-Filter">
+                <a
+                    class="mode-tab<?= $filters['stock_status'] === 'all' ? ' is-active' : '' ?>"
+                    href="<?= $view->e($buildItemsUrl(['stock_status' => null])) ?>"
+                    <?= $filters['stock_status'] === 'all' ? 'aria-current="page"' : '' ?>
+                >
+                    Alle
+                </a>
+                <a
+                    class="mode-tab<?= $filters['stock_status'] === 'low' ? ' is-active' : '' ?>"
+                    href="<?= $view->e($buildItemsUrl(['stock_status' => 'low'])) ?>"
+                    <?= $filters['stock_status'] === 'low' ? 'aria-current="page"' : '' ?>
+                >
+                    Nachschub nötig (<?= $view->e($lowStockTotal) ?>)
+                </a>
+                <a
+                    class="mode-tab<?= $filters['stock_status'] === 'full' ? ' is-active' : '' ?>"
+                    href="<?= $view->e($buildItemsUrl(['stock_status' => 'full'])) ?>"
+                    <?= $filters['stock_status'] === 'full' ? 'aria-current="page"' : '' ?>
+                >
+                    Genug auf Lager (<?= $view->e($fullStockTotal) ?>)
+                </a>
+            </nav>
+        </div>
+
         <?php if ($items === []): ?>
             <div class="empty-state">
                 <?php if ($hasActiveFilter): ?>
@@ -160,11 +230,49 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['category'] !== '' || $filte
                                     <?= $view->e(number_format($item->stackSize, 0, ',', '.')) ?>
                                 </td>
                                 <td class="text-right text-nowrap">
-                                    <strong><?= $view->e(number_format($item->totalQty, 0, ',', '.')) ?></strong>
-                                    <?php if ($item->totalQty > 0): ?>
-                                        <span class="text-muted">
-                                            (<?= $view->e($item->calculateRequiredSlots()) ?> Slots)
-                                        </span>
+                                    <div>
+                                        <strong><?= $view->e(number_format($item->totalQty, 0, ',', '.')) ?></strong>
+                                        <?php if ($item->totalQty > 0): ?>
+                                            <span class="text-muted">
+                                                (<?= $view->e($item->calculateRequiredSlots()) ?> Slots)
+                                            </span>
+                                        <?php endif; ?>
+                                    </div>
+                                    <?php if ($item->isActive && $item->isBelowMinStock()): ?>
+                                        <div class="form-section-gap--xs">
+                                            <span
+                                                class="badge <?= $item->regularQty === 0 ? 'badge--error' : 'badge--warning' ?>"
+                                                title="Regulärer Bestand: <?= $view->e(number_format($item->regularQty, 0, ',', '.')) ?> / Min: <?= $view->e(number_format((int) $item->minStock, 0, ',', '.')) ?>"
+                                            >
+                                                Nachschub (-<?= $view->e(number_format($item->missingToMinStock(), 0, ',', '.')) ?>)
+                                            </span>
+                                        </div>
+                                    <?php elseif ($item->isActive && $item->isAtOrAboveMaxStock()): ?>
+                                        <div class="form-section-gap--xs">
+                                            <span
+                                                class="badge badge--info"
+                                                title="Regulärer Bestand: <?= $view->e(number_format($item->regularQty, 0, ',', '.')) ?> / Max: <?= $view->e(number_format((int) $item->maxStock, 0, ',', '.')) ?>"
+                                            >
+                                                Genug (≥ <?= $view->e(number_format((int) $item->maxStock, 0, ',', '.')) ?>)
+                                            </span>
+                                        </div>
+                                    <?php endif; ?>
+                                    <?php if ($item->minStock !== null || $item->maxStock !== null): ?>
+                                        <div class="table-cell-sub text-muted">
+                                            <?php
+                                            $limitParts = [];
+                                            if ($item->minStock !== null) {
+                                                $limitParts[] = 'Min ' . number_format($item->minStock, 0, ',', '.');
+                                            }
+                                            if ($item->maxStock !== null) {
+                                                $limitParts[] = 'Max ' . number_format($item->maxStock, 0, ',', '.');
+                                            }
+                                            if ($item->regularQty !== $item->totalQty) {
+                                                $limitParts[] = 'Regulär ' . number_format($item->regularQty, 0, ',', '.');
+                                            }
+                                            ?>
+                                            <?= $view->e(implode(' · ', $limitParts)) ?>
+                                        </div>
                                     <?php endif; ?>
                                 </td>
                                 <td>

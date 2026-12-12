@@ -23,7 +23,10 @@ final readonly class Item
         public string $updatedAt,
         public int $totalQty = 0,
         public int $chestCount = 0,
-        public array $locations = []
+        public array $locations = [],
+        public ?int $minStock = null,
+        public ?int $maxStock = null,
+        public int $regularQty = 0
     ) {
     }
 
@@ -37,6 +40,10 @@ final readonly class Item
     {
         $category = ItemCategory::tryFrom((string) ($row['category'] ?? '')) ?? ItemCategory::ROHSTOFF;
         $stackSize = max(1, (int) ($row['stack_size'] ?? $category->defaultStackSize()));
+        $totalQty = max(0, (int) ($row['total_qty'] ?? 0));
+        $regularQty = array_key_exists('regular_qty', $row)
+            ? max(0, (int) $row['regular_qty'])
+            : $totalQty;
 
         return new self(
             id: (int) $row['id'],
@@ -47,9 +54,12 @@ final readonly class Item
             isActive: (bool) ($row['is_active'] ?? true),
             createdAt: (string) ($row['created_at'] ?? ''),
             updatedAt: (string) ($row['updated_at'] ?? ''),
-            totalQty: max(0, (int) ($row['total_qty'] ?? 0)),
+            totalQty: $totalQty,
             chestCount: max(0, (int) ($row['chest_count'] ?? 0)),
             locations: $locations,
+            minStock: isset($row['min_stock']) && $row['min_stock'] !== '' ? max(0, (int) $row['min_stock']) : null,
+            maxStock: isset($row['max_stock']) && $row['max_stock'] !== '' ? max(0, (int) $row['max_stock']) : null,
+            regularQty: $regularQty,
         );
     }
 
@@ -72,6 +82,9 @@ final readonly class Item
             totalQty: $this->totalQty,
             chestCount: $this->chestCount,
             locations: $locations,
+            minStock: $this->minStock,
+            maxStock: $this->maxStock,
+            regularQty: $this->regularQty,
         );
     }
 
@@ -86,6 +99,46 @@ final readonly class Item
         }
 
         return (int) ceil($qty / $this->stackSize);
+    }
+
+    /**
+     * Prüft, ob der reguläre Lagerbestand (`storage_type = 0`) unter dem Mindestbestand liegt.
+     */
+    public function isBelowMinStock(): bool
+    {
+        return $this->minStock !== null && $this->regularQty < $this->minStock;
+    }
+
+    /**
+     * Liefert die fehlende Menge bis zum Erreichen des Mindestbestands (0, falls erfüllt oder ungesetzt).
+     */
+    public function missingToMinStock(): int
+    {
+        if ($this->minStock === null) {
+            return 0;
+        }
+
+        return max(0, $this->minStock - $this->regularQty);
+    }
+
+    /**
+     * Prüft, ob der reguläre Lagerbestand den Maximalbestand erreicht oder überschritten hat.
+     */
+    public function isAtOrAboveMaxStock(): bool
+    {
+        return $this->maxStock !== null && $this->regularQty >= $this->maxStock;
+    }
+
+    /**
+     * Liefert den verbleibenden freien Puffer bis `max_stock` (null = unbegrenzt).
+     */
+    public function remainingToMaxStock(): ?int
+    {
+        if ($this->maxStock === null) {
+            return null;
+        }
+
+        return max(0, $this->maxStock - $this->regularQty);
     }
 
     /**

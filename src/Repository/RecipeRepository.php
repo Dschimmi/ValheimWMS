@@ -8,6 +8,7 @@ use ValheimWms\Core\Database;
 use ValheimWms\Model\Recipe;
 use ValheimWms\Model\RecipeIngredient;
 use ValheimWms\Model\RecipeType;
+use ValheimWms\Model\StorageType\StorageTypeRegistry;
 
 /**
  * Datenbank-Repository für Rezepte (`recipes`), Zutaten (`recipe_ingredients`)
@@ -379,15 +380,22 @@ final class RecipeRepository
 
         $itemIds = array_values(array_keys($uniqueItemIds));
         $itemPlaceholders = implode(', ', array_fill(0, count($itemIds), '?'));
+        $recipeAllowedTypes = StorageTypeRegistry::recipeAvailableIds();
 
-        $stockRows = $this->db->fetchAll(
-            'SELECT `item_id`, `chest_id`, `chest_name`, `stock_qty`
-             FROM `v_chest_stock`
-             WHERE `chest_is_active` = 1
-               AND `item_id` IN (' . $itemPlaceholders . ')
-             ORDER BY `stock_qty` ASC, `chest_name` ASC, `chest_id` ASC',
-            $itemIds
-        );
+        if ($recipeAllowedTypes === []) {
+            $stockRows = [];
+        } else {
+            $storageTypeSqlList = implode(', ', $recipeAllowedTypes);
+            $stockRows = $this->db->fetchAll(
+                'SELECT `item_id`, `chest_id`, `chest_name`, `stock_qty`
+                 FROM `v_chest_stock`
+                 WHERE `chest_is_active` = 1
+                   AND `chest_storage_type` IN (' . $storageTypeSqlList . ')
+                   AND `item_id` IN (' . $itemPlaceholders . ')
+                 ORDER BY `stock_qty` ASC, `chest_name` ASC, `chest_id` ASC',
+                $itemIds
+            );
+        }
 
         /** @var array<int, list<array{chestId: int, chestName: string, quantity: int}>> $locationsByItem */
         $locationsByItem = [];

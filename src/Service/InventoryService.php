@@ -568,6 +568,160 @@ final class InventoryService
     }
 
     /**
+     * Korrigiert einen Erfassungsfehler direkt in einer Kiste (z. B. in der Einlagerungsliste, ADR-0006):
+     * - Gleiches Item (`oldItemId === newItemId`): setzt den Bestand per `INVENTUR` auf `newQuantity` (inkl. `0`).
+     * - Item-Wechsel (`oldItemId !== newItemId`): setzt `oldItemId` atomar auf `0` und addiert `newQuantity`
+     *   auf den aktuellen Bestand von `newItemId` in derselben Kiste (1 gemeinsamer `INVENTUR`-Beleg).
+     *
+     * @return array{
+     *     bookingId: int,
+     *     chestName: string,
+     *     oldItemName: string,
+     *     newItemName: string,
+     *     replaced: bool,
+     *     finalNewQty: int
+     * }
+     *
+     * @throws DomainException Bei negativen Mengen, Overflow oder inaktiven Stammdaten.
+     */
+    public function replaceOrAdjustRapidItem(
+        int $chestId,
+        int $oldItemId,
+        int $newItemId,
+        int $newQuantity,
+        ?string $referenceNote = null
+    ): array {
+        if ($newQuantity < 0 || $newQuantity > self::MAX_QUANTITY) {
+            throw new DomainException(
+                sprintf(
+                    'Die korrigierte Menge muss zwischen 0 und %s liegen.',
+                    number_format(self::MAX_QUANTITY, 0, ',', '.')
+                )
+            );
+        }
+
+        /** @var array{
+         *     bookingId: int,
+         *     chestName: string,
+         *     oldItemName: string,
+         *     newItemName: string,
+         *     replaced: bool,
+         *     finalNewQty: int
+         * } $summary
+         */
+        $summary = $this->db->transaction(
+            function () use ($chestId, $oldItemId, $newItemId, $newQuantity, $referenceNote): array {
+                $chest = $this->assertActiveChest($chestId);
+                $oldItem = $this->assertActiveItem($oldItemId);
+                $isReplacement = $oldItemId !== $newItemId;
+                $newItem = $isReplacement ? $this->assertActiveItem($newItemId) : $oldItem;
+
+                if (!$isReplacement) {
+                    $expectedQty = $this->lockOrInitStockRow($chest->id, $oldItem->id);
+                    $delta = $newQuantity - $expectedQty;
+
+                    $this->updateStockQuantity($chest->id, $oldItem->id, $newQuantity, true);
+
+                    $note = ($referenceNote !== null && trim($referenceNote) !== '')
+                        ? trim($referenceNote)
+                        : ($newQuantity === 0
+                            ? sprintf('Erfassungsfehler entfernt: „%s“ auf 0', $oldItem->name)
+                            : sprintf('Erfassungsmenge korrigiert: „%s“', $oldItem->name));
+
+                    $bookingId = $this->bookingRepository->insertBookingHeader(
+                        BookingType::INVENTUR,
+                        mb_substr($note, 0, 255, 'UTF-8')
+                    );
+                    $this->bookingRepository->insertBookingEntry(
+                        bookingId: $bookingId,
+                        chestId: $chest->id,
+                        itemId: $oldItem->id,
+                        quantityDelta: $delta,
+                        expectedQty: $expectedQty,
+                        countedQty: $newQuantity
+                    );
+
+                    return [
+                        'bookingId'   => $bookingId,
+                        'chestName'   => $chest->name,
+                        'oldItemName' => $oldItem->name,
+                        'newItemName' => $oldItem->name,
+                        'replaced'    => false,
+                        'finalNewQty' => $newQuantity,
+                    ];
+                }
+
+                // Deadlock-sichere Lock-Reihenfolge: aufsteigend nach item_id
+                $lockItemIds = [$oldItem->id, $newItem->id];
+                sort($lockItemIds, SORT_NUMERIC);
+
+                $lockedQty = [];
+                foreach ($lockItemIds as $lockItemId) {
+                    $lockedQty[$lockItemId] = $this->lockOrInitStockRow($chest->id, $lockItemId);
+                }
+
+                $oldExpected = $lockedQty[$oldItem->id];
+                $newExpected = $lockedQty[$newItem->id];
+                $targetNewQty = $newExpected + $newQuantity;
+
+                if ($targetNewQty > self::MAX_QUANTITY) {
+                    throw new DomainException(
+                        sprintf(
+                            'Der maximale Lagerbestand (%s Stk.) für „%s“ in „%s“ würde überschritten.',
+                            number_format(self::MAX_QUANTITY, 0, ',', '.'),
+                            $newItem->name,
+                            $chest->name
+                        )
+                    );
+                }
+
+                $this->updateStockQuantity($chest->id, $oldItem->id, 0, true);
+                $this->updateStockQuantity($chest->id, $newItem->id, $targetNewQty, true);
+
+                $note = ($referenceNote !== null && trim($referenceNote) !== '')
+                    ? trim($referenceNote)
+                    : sprintf('Erfassungsfehler korrigiert: „%s“ → „%s“', $oldItem->name, $newItem->name);
+
+                $bookingId = $this->bookingRepository->insertBookingHeader(
+                    BookingType::INVENTUR,
+                    mb_substr($note, 0, 255, 'UTF-8')
+                );
+
+                $this->bookingRepository->insertBookingEntry(
+                    bookingId: $bookingId,
+                    chestId: $chest->id,
+                    itemId: $oldItem->id,
+                    quantityDelta: -$oldExpected,
+                    expectedQty: $oldExpected,
+                    countedQty: 0
+                );
+
+                if ($newQuantity > 0 || $newExpected === 0) {
+                    $this->bookingRepository->insertBookingEntry(
+                        bookingId: $bookingId,
+                        chestId: $chest->id,
+                        itemId: $newItem->id,
+                        quantityDelta: $targetNewQty - $newExpected,
+                        expectedQty: $newExpected,
+                        countedQty: $targetNewQty
+                    );
+                }
+
+                return [
+                    'bookingId'   => $bookingId,
+                    'chestName'   => $chest->name,
+                    'oldItemName' => $oldItem->name,
+                    'newItemName' => $newItem->name,
+                    'replaced'    => true,
+                    'finalNewQty' => $targetNewQty,
+                ];
+            }
+        );
+
+        return $summary;
+    }
+
+    /**
      * Stellt atomar sicher, dass die Zeile `(chest_id, item_id)` existiert, sperrt sie per `FOR UPDATE`
      * und liefert den aktuellen Buchbestand.
      */

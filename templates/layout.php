@@ -226,6 +226,38 @@ $navItems = [
                     </div>
                 </div>
 
+                <div class="form-grid form-section-gap">
+                    <div class="form-group">
+                        <label class="form-label" for="qc-item-min-stock">Mindestbestand (optional)</label>
+                        <input
+                            id="qc-item-min-stock"
+                            name="min_stock"
+                            type="number"
+                            min="0"
+                            max="1000000000"
+                            step="1"
+                            class="form-control"
+                            placeholder="Optional"
+                        >
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="min_stock"></p>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="qc-item-max-stock">Maximalbestand (optional)</label>
+                        <input
+                            id="qc-item-max-stock"
+                            name="max_stock"
+                            type="number"
+                            min="0"
+                            max="1000000000"
+                            step="1"
+                            class="form-control"
+                            placeholder="Optional"
+                        >
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="max_stock"></p>
+                    </div>
+                </div>
+
                 <div class="form-group form-section-gap">
                     <label class="form-label" for="qc-item-notes">Notiz (optional)</label>
                     <input
@@ -242,6 +274,181 @@ $navItems = [
                 <div class="form-actions">
                     <button type="submit" class="btn btn--primary" data-quick-create-submit>
                         Item anlegen &amp; übernehmen
+                    </button>
+                    <button type="button" class="btn btn--secondary" data-quick-create-close>
+                        Abbrechen
+                    </button>
+                </div>
+            </form>
+        </dialog>
+
+        <?php
+        $qcLocations = (isset($existingLocations) && is_array($existingLocations)) ? $existingLocations : [];
+        ?>
+        <dialog
+            id="quick-create-chest-dialog"
+            class="modal-dialog modal-dialog--wide"
+            aria-labelledby="quick-create-chest-title"
+            data-quick-create-dialog="chest"
+            data-endpoint="<?= $view->e($view->url('/api/chests/quick-create')) ?>"
+        >
+            <form class="modal-dialog__card" method="post" data-quick-create-form>
+                <input type="hidden" name="_csrf_token" value="<?= $view->e($csrfToken) ?>">
+
+                <div class="card-header">
+                    <h2 id="quick-create-chest-title" class="card-title">Neuen Lagerplatz anlegen</h2>
+                    <button
+                        type="button"
+                        class="btn btn--secondary btn--sm"
+                        aria-label="Dialog schließen"
+                        data-quick-create-close
+                    >
+                        ✕
+                    </button>
+                </div>
+
+                <div class="alert alert--error" role="alert" hidden data-quick-create-error></div>
+
+                <div class="form-grid">
+                    <div class="form-group">
+                        <label class="form-label" for="qc-chest-name">
+                            Lagerplatzname <span class="required-mark" aria-hidden="true">*</span>
+                        </label>
+                        <input
+                            id="qc-chest-name"
+                            name="name"
+                            type="text"
+                            maxlength="100"
+                            required
+                            class="form-control"
+                            placeholder="z. B. Gerste oder 3-2-2"
+                            data-quick-create-name
+                        >
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="name"></p>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="qc-chest-code">Kurzzeichen (optional)</label>
+                        <input
+                            id="qc-chest-code"
+                            name="code"
+                            type="text"
+                            maxlength="20"
+                            class="form-control"
+                            placeholder="z. B. KUE-05"
+                        >
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="code"></p>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="qc-chest-location">Standort / Bereich (optional)</label>
+                        <input
+                            id="qc-chest-location"
+                            name="location"
+                            type="text"
+                            maxlength="100"
+                            list="qc-chest-locations-datalist"
+                            class="form-control"
+                            placeholder="z. B. Küche, Hauptlager"
+                        >
+                        <datalist id="qc-chest-locations-datalist">
+                            <?php foreach ($qcLocations as $qcLoc): ?>
+                                <option value="<?= $view->e((string) $qcLoc) ?>"></option>
+                            <?php endforeach; ?>
+                        </datalist>
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="location"></p>
+                    </div>
+                </div>
+
+                <div class="form-grid form-section-gap">
+                    <div class="form-group">
+                        <label class="form-label" for="qc-chest-storage-type">
+                            Lagerplatz-Typ <span class="required-mark" aria-hidden="true">*</span>
+                        </label>
+                        <select
+                            id="qc-chest-storage-type"
+                            name="storage_type"
+                            required
+                            class="form-control"
+                        >
+                            <?php foreach (\ValheimWms\Model\StorageType\StorageTypeRegistry::options() as $stId => $stLabel): ?>
+                                <option value="<?= $view->e((string) $stId) ?>">
+                                    <?= $view->e($stLabel) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="storage_type"></p>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="qc-chest-type">
+                            Kistentyp <span class="required-mark" aria-hidden="true">*</span>
+                        </label>
+                        <select
+                            id="qc-chest-type"
+                            name="chest_type"
+                            required
+                            class="form-control"
+                        >
+                            <?php foreach (\ValheimWms\Model\ChestType::options() as $ctValue => $ctLabel): ?>
+                                <option value="<?= $view->e($ctValue) ?>">
+                                    <?= $view->e($ctLabel) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="chest_type"></p>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="qc-chest-count">
+                            Anzahl Kisten <span class="required-mark" aria-hidden="true">*</span>
+                        </label>
+                        <input
+                            id="qc-chest-count"
+                            name="chest_count"
+                            type="number"
+                            min="1"
+                            max="1000"
+                            step="1"
+                            required
+                            value="1"
+                            class="form-control"
+                        >
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="chest_count"></p>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="qc-chest-slots">Gesamt-Slotkapazität (optional)</label>
+                        <input
+                            id="qc-chest-slots"
+                            name="slot_capacity"
+                            type="number"
+                            min="1"
+                            max="65535"
+                            step="1"
+                            class="form-control"
+                            placeholder="Automatisch (Typ × Anzahl)"
+                        >
+                        <p class="field-error" role="alert" hidden data-quick-create-field-error="slot_capacity"></p>
+                    </div>
+                </div>
+
+                <div class="form-group form-section-gap">
+                    <label class="form-label" for="qc-chest-notes">Notiz (optional)</label>
+                    <textarea
+                        id="qc-chest-notes"
+                        name="notes"
+                        rows="2"
+                        maxlength="2000"
+                        class="form-control"
+                        placeholder="Optionale Beschreibung …"
+                    ></textarea>
+                    <p class="field-error" role="alert" hidden data-quick-create-field-error="notes"></p>
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn btn--primary" data-quick-create-submit>
+                        Lagerplatz anlegen &amp; übernehmen
                     </button>
                     <button type="button" class="btn btn--secondary" data-quick-create-close>
                         Abbrechen

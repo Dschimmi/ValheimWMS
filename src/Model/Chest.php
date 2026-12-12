@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace ValheimWms\Model;
 
+use ValheimWms\Model\StorageType\AbstractStorageType;
+use ValheimWms\Model\StorageType\StorageTypeRegistry;
+
 /**
  * Unveränderliches Domain-Model für einen Lagerplatz (ein Lagerkonto aus 1..N Kisten).
  */
@@ -15,6 +18,7 @@ final readonly class Chest
         public ?string $code,
         public ?string $location,
         public ChestType $chestType,
+        public AbstractStorageType $storageType,
         public int $chestCount,
         public int $slotCapacity,
         public ?string $notes,
@@ -36,6 +40,7 @@ final readonly class Chest
     public static function fromRow(array $row): self
     {
         $chestType = ChestType::tryFrom((string) ($row['chest_type'] ?? '')) ?? ChestType::HOLZ;
+        $storageType = StorageTypeRegistry::fromId((int) ($row['storage_type'] ?? 0));
         $chestCount = max(1, (int) ($row['chest_count'] ?? 1));
         $slotCapacity = max(
             1,
@@ -48,6 +53,7 @@ final readonly class Chest
             code: self::normalizeNullableString($row['code'] ?? null),
             location: self::normalizeNullableString($row['location'] ?? null),
             chestType: $chestType,
+            storageType: $storageType,
             chestCount: $chestCount,
             slotCapacity: $slotCapacity,
             notes: self::normalizeNullableString($row['notes'] ?? null),
@@ -98,12 +104,21 @@ final readonly class Chest
      *
      * @return list<?string>
      */
+    /**
+     * Liefert die Anzahl rechnerisch noch freier Slots dieses Lagerplatzes.
+     */
+    public function freeSlots(): int
+    {
+        return max(0, $this->slotCapacity - $this->usedSlots);
+    }
+
     public function searchableSecondaryTexts(): array
     {
         return [
             $this->code,
             $this->location,
             $this->chestType->label(),
+            $this->storageType->label(),
         ];
     }
 

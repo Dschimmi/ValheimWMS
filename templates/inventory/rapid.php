@@ -12,6 +12,7 @@ declare(strict_types=1);
  * @var string $location
  * @var string $chestLabelInput
  * @var list<string> $locations
+ * @var list<string> $existingLocations
  * @var int $activeChestCount
  * @var list<\ValheimWms\Model\Chest> $queue
  * @var int $step
@@ -37,19 +38,29 @@ declare(strict_types=1);
  *     stackSize: int,
  *     quantity: int
  * }> $putawayItems
- * @var array<int, list<array{
- *     chestId: int,
- *     chestName: string,
- *     chestLocation: ?string,
- *     matchType: 'same_item'|'same_category',
- *     targetCurrentQty: int,
- *     defaultTransferQty: int,
- *     defaultTargetAfter: int,
- *     usedSlots: int,
- *     slotCapacity: int,
- *     freeSlots: int
- * }>> $putawaySuggestions
- * @var list<\ValheimWms\Model\Chest> $otherActiveChests
+ * @var array<int, array{
+ *     maxStock: ?int,
+ *     regularStockBefore: int,
+ *     regularToPlace: int,
+ *     disposalToPlace: int,
+ *     unplacedRegularQty: int,
+ *     unplacedDisposalQty: int,
+ *     suggestions: list<array{
+ *         chestId: int,
+ *         chestName: string,
+ *         chestLocation: ?string,
+ *         storageTypeLabel: string,
+ *         storageTypeBadge: string,
+ *         matchType: 'same_item'|'same_category'|'empty_chest'|'disposal',
+ *         targetCurrentQty: int,
+ *         maxFitQty: int,
+ *         defaultTransferQty: int,
+ *         defaultTargetAfter: int,
+ *         usedSlots: int,
+ *         slotCapacity: int,
+ *         freeSlots: int
+ *     }>
+ * }> $putawayPlans
  * @var array<string, string> $errors
  */
 
@@ -136,6 +147,7 @@ $queueTotal = count($queue);
                             data-endpoint="<?= $view->e($view->url('/api/search/chests')) ?>"
                             data-mode="select"
                             data-min-chars="0"
+                            data-quick-create="chest"
                         >
                             <input type="hidden" name="chest_id" value="" data-smart-search-value>
                             <input
@@ -528,7 +540,7 @@ $queueTotal = count($queue);
         </section>
 
     <?php else: ?>
-        <!-- SCHRITT C: Ergebnis & Einlagerungsvorschläge mit 2 editierbaren Feldern -->
+        <!-- SCHRITT C: Ergebnis & Einlagerungsvorschläge (Kapazität, MaxStock/Vernichter, Inline-Korrektur & Smart-Search) -->
         <section class="section" aria-labelledby="putaway-heading">
             <div class="card">
                 <div class="card-header">
@@ -537,8 +549,8 @@ $queueTotal = count($queue);
                             Einlagerungsvorschläge für „<?= $view->e($currentChest->name) ?>“
                         </h2>
                         <p class="form-help">
-                            Prüfe beim Einlagern beide Felder: <strong>Umbuchen</strong> (Menge aus dieser Kiste) und
-                            <strong>Bestand Ziel danach</strong> (Soll nach Umbuchung – bei Abweichung durch Koop-Entnahmen einfach überschreiben).
+                            Prüfe beim Einlagern <strong>Umbuchen</strong> (streng auf freie Kistenkapazität begrenzt) und
+                            <strong>Bestand Ziel danach</strong>. Erfassungsfehler lassen sich direkt am Eintrag korrigieren.
                         </p>
                     </div>
                     <span class="badge badge--neutral">
@@ -570,31 +582,166 @@ $queueTotal = count($queue);
                     <div class="crafting-ingredients-stack">
                         <?php foreach ($putawayItems as $pItem): ?>
                             <?php
-                            $suggestions = $putawaySuggestions[$pItem['itemId']] ?? [];
+                            $plan = $putawayPlans[$pItem['itemId']] ?? [
+                                'maxStock'            => null,
+                                'regularStockBefore'  => 0,
+                                'regularToPlace'      => $pItem['quantity'],
+                                'disposalToPlace'     => 0,
+                                'unplacedRegularQty'  => $pItem['quantity'],
+                                'unplacedDisposalQty' => 0,
+                                'suggestions'         => [],
+                            ];
+                            $suggestions = $plan['suggestions'];
+                            $itemId = $pItem['itemId'];
                             ?>
-                            <div class="crafting-ingredient">
+                            <div class="crafting-ingredient" data-putaway-item-block>
                                 <div class="crafting-ingredient__header">
                                     <div class="table-cell-title">
-                                        <a href="<?= $view->e($view->url('/items/' . $pItem['itemId'])) ?>">
+                                        <a href="<?= $view->e($view->url('/items/' . $itemId)) ?>">
                                             <strong><?= $view->e($pItem['itemName']) ?></strong>
                                         </a>
                                         <span class="badge badge--neutral">
                                             <?= $view->e($pItem['categoryLabel']) ?>
                                         </span>
+                                        <span class="badge badge--info">
+                                            In „<?= $view->e($currentChest->name) ?>“:
+                                            <?= $view->e(number_format($pItem['quantity'], 0, ',', '.')) ?> Stk.
+                                        </span>
+                                        <?php if ($plan['maxStock'] !== null): ?>
+                                            <span class="badge badge--neutral">
+                                                Max: <?= $view->e(number_format($plan['maxStock'], 0, ',', '.')) ?>
+                                                (Regulär vorher: <?= $view->e(number_format($plan['regularStockBefore'], 0, ',', '.')) ?>)
+                                            </span>
+                                        <?php endif; ?>
                                     </div>
-                                    <span class="badge badge--info">
-                                        In „<?= $view->e($currentChest->name) ?>“:
-                                        <?= $view->e(number_format($pItem['quantity'], 0, ',', '.')) ?> Stk.
-                                    </span>
+
+                                    <div class="row-actions">
+                                        <button
+                                            type="button"
+                                            class="btn btn--secondary btn--sm"
+                                            aria-expanded="false"
+                                            aria-controls="rapid-correct-form-<?= $view->e($itemId) ?>"
+                                            data-rapid-correct-toggle
+                                        >
+                                            Korrigieren / Tauschen
+                                        </button>
+                                    </div>
                                 </div>
 
-                                <?php if ($suggestions === []): ?>
-                                    <p class="form-help">
-                                        Noch in keinem anderen Lagerplatz vorhanden – wähle unten eine freie Zielkiste aus.
+                                <!-- Inline-Korrekturformular (Erfassungsfehler beheben ohne Seitenwechsel) -->
+                                <form
+                                    id="rapid-correct-form-<?= $view->e($itemId) ?>"
+                                    method="post"
+                                    action="<?= $view->e($view->url('/inventory/rapid/correct')) ?>"
+                                    class="rapid-correct-form"
+                                    hidden
+                                    data-rapid-correct-form
+                                >
+                                    <input type="hidden" name="_csrf_token" value="<?= $view->e($csrfToken) ?>">
+                                    <input type="hidden" name="scope" value="<?= $view->e($scope) ?>">
+                                    <input type="hidden" name="location" value="<?= $view->e($location) ?>">
+                                    <input type="hidden" name="step" value="<?= $view->e($step) ?>">
+                                    <input type="hidden" name="chest_id" value="<?= $view->e($currentChest->id) ?>">
+                                    <input type="hidden" name="old_item_id" value="<?= $view->e($itemId) ?>">
+
+                                    <div class="rapid-correct-grid">
+                                        <div class="form-group">
+                                            <label class="form-label" for="correct-item-<?= $view->e($itemId) ?>">
+                                                Richtiges Item
+                                            </label>
+                                            <div
+                                                class="smart-search"
+                                                data-smart-search
+                                                data-endpoint="<?= $view->e($view->url('/api/search/items')) ?>"
+                                                data-mode="select"
+                                                data-min-chars="0"
+                                                data-quick-create="item"
+                                            >
+                                                <input
+                                                    type="hidden"
+                                                    name="new_item_id"
+                                                    value="<?= $view->e($itemId) ?>"
+                                                    data-smart-search-value
+                                                >
+                                                <input
+                                                    id="correct-item-<?= $view->e($itemId) ?>"
+                                                    name="new_item_label"
+                                                    type="text"
+                                                    class="form-control form-control--compact"
+                                                    value="<?= $view->e($pItem['itemName']) ?>"
+                                                    autocomplete="off"
+                                                    required
+                                                    role="combobox"
+                                                    aria-autocomplete="list"
+                                                    aria-expanded="false"
+                                                    aria-controls="correct-item-list-<?= $view->e($itemId) ?>"
+                                                    data-smart-search-input
+                                                >
+                                                <ul
+                                                    id="correct-item-list-<?= $view->e($itemId) ?>"
+                                                    class="smart-search__list"
+                                                    role="listbox"
+                                                    aria-label="Item-Vorschläge"
+                                                    hidden
+                                                    data-smart-search-list
+                                                ></ul>
+                                            </div>
+                                        </div>
+
+                                        <div class="form-group">
+                                            <label class="form-label" for="correct-qty-<?= $view->e($itemId) ?>">
+                                                Menge (0 = löschen)
+                                            </label>
+                                            <input
+                                                id="correct-qty-<?= $view->e($itemId) ?>"
+                                                name="new_qty"
+                                                type="number"
+                                                min="0"
+                                                max="1000000000"
+                                                step="1"
+                                                required
+                                                class="form-control form-control--compact inventory-qty-input"
+                                                value="<?= $view->e($pItem['quantity']) ?>"
+                                            >
+                                        </div>
+
+                                        <div class="form-group filter-bar__actions">
+                                            <div class="row-actions">
+                                                <button type="submit" class="btn btn--primary btn--sm">
+                                                    Übernehmen &amp; neu berechnen
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn--secondary btn--sm"
+                                                    data-rapid-correct-cancel
+                                                >
+                                                    Abbrechen
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </form>
+
+                                <?php if ($plan['disposalToPlace'] > 0): ?>
+                                    <p class="form-help form-section-gap--xs">
+                                        <strong>Maximalbestand-Aufteilung:</strong>
+                                        Regulär bis Max: <strong><?= $view->e(number_format($plan['regularToPlace'], 0, ',', '.')) ?></strong> Stk.
+                                        · Überschuss für Vernichter: <strong><?= $view->e(number_format($plan['disposalToPlace'], 0, ',', '.')) ?></strong> Stk.
                                     </p>
-                                <?php else: ?>
+                                <?php endif; ?>
+
+                                <?php if ($suggestions !== []): ?>
                                     <div class="putaway-list">
                                         <?php foreach ($suggestions as $sug): ?>
+                                            <?php
+                                            $matchBadge = match ($sug['matchType']) {
+                                                'same_item'     => ['class' => 'badge--success', 'label' => 'Liegt dort bereits'],
+                                                'same_category' => ['class' => 'badge--warning', 'label' => 'Gleiche Kategorie'],
+                                                'empty_chest'   => ['class' => 'badge--info',    'label' => 'Leere Kiste'],
+                                                'disposal'      => ['class' => 'badge--warning', 'label' => $sug['storageTypeLabel'] . ' · Überschuss'],
+                                            };
+                                            $maxUiTransfer = min($pItem['quantity'], $sug['maxFitQty']);
+                                            ?>
                                             <form
                                                 method="post"
                                                 action="<?= $view->e($view->url('/inventory/rapid/transfer')) ?>"
@@ -608,18 +755,16 @@ $queueTotal = count($queue);
                                                 <input type="hidden" name="step" value="<?= $view->e($step) ?>">
                                                 <input type="hidden" name="from_chest_id" value="<?= $view->e($currentChest->id) ?>">
                                                 <input type="hidden" name="to_chest_id" value="<?= $view->e($sug['chestId']) ?>">
-                                                <input type="hidden" name="item_id" value="<?= $view->e($pItem['itemId']) ?>">
+                                                <input type="hidden" name="item_id" value="<?= $view->e($itemId) ?>">
 
                                                 <div class="putaway-row__target">
                                                     <div class="table-cell-title">
                                                         <a href="<?= $view->e($view->url('/chests/' . $sug['chestId'])) ?>">
                                                             <strong><?= $view->e($sug['chestName']) ?></strong>
                                                         </a>
-                                                        <?php if ($sug['matchType'] === 'same_item'): ?>
-                                                            <span class="badge badge--success">Liegt dort bereits</span>
-                                                        <?php else: ?>
-                                                            <span class="badge badge--warning">Gleiche Kategorie</span>
-                                                        <?php endif; ?>
+                                                        <span class="badge <?= $view->e($matchBadge['class']) ?>">
+                                                            <?= $view->e($matchBadge['label']) ?>
+                                                        </span>
                                                     </div>
                                                     <span class="form-help">
                                                         <?php if ($sug['chestLocation'] !== null): ?>
@@ -627,6 +772,7 @@ $queueTotal = count($queue);
                                                         <?php endif; ?>
                                                         Ziel vorher: <?= $view->e(number_format($sug['targetCurrentQty'], 0, ',', '.')) ?> Stk.
                                                         · <?= $view->e($sug['usedSlots']) ?>/<?= $view->e($sug['slotCapacity']) ?> Slots
+                                                        · <strong>Max. Platz: <?= $view->e(number_format($sug['maxFitQty'], 0, ',', '.')) ?> Stk.</strong>
                                                     </span>
                                                 </div>
 
@@ -636,7 +782,7 @@ $queueTotal = count($queue);
                                                         type="number"
                                                         name="transfer_qty"
                                                         min="1"
-                                                        max="<?= $view->e($pItem['quantity']) ?>"
+                                                        max="<?= $view->e($maxUiTransfer) ?>"
                                                         step="1"
                                                         required
                                                         class="form-control form-control--compact inventory-qty-input"
@@ -675,83 +821,134 @@ $queueTotal = count($queue);
                                     </div>
                                 <?php endif; ?>
 
-                                <?php if ($otherActiveChests !== []): ?>
-                                    <form
-                                        method="post"
-                                        action="<?= $view->e($view->url('/inventory/rapid/transfer')) ?>"
-                                        class="putaway-row-form putaway-row-form--custom"
-                                        data-putaway-custom-form
-                                        data-stock-endpoint="<?= $view->e($view->url('/api/stock')) ?>"
-                                        data-item-id="<?= $view->e($pItem['itemId']) ?>"
-                                        data-target-current-qty="0"
-                                    >
-                                        <input type="hidden" name="_csrf_token" value="<?= $view->e($csrfToken) ?>">
-                                        <input type="hidden" name="scope" value="<?= $view->e($scope) ?>">
-                                        <input type="hidden" name="location" value="<?= $view->e($location) ?>">
-                                        <input type="hidden" name="step" value="<?= $view->e($step) ?>">
-                                        <input type="hidden" name="from_chest_id" value="<?= $view->e($currentChest->id) ?>">
-                                        <input type="hidden" name="item_id" value="<?= $view->e($pItem['itemId']) ?>">
-
-                                        <div class="putaway-row__target">
-                                            <label class="form-label">Andere Zielkiste wählen</label>
-                                            <select
-                                                name="to_chest_id"
-                                                required
-                                                class="form-control form-control--compact"
-                                                data-putaway-custom-chest
-                                            >
-                                                <option value="">Zielkiste wählen …</option>
-                                                <?php foreach ($otherActiveChests as $otherChest): ?>
-                                                    <option value="<?= $view->e($otherChest->id) ?>">
-                                                        <?= $view->e($otherChest->name) ?>
-                                                        <?php if ($otherChest->location !== null): ?>
-                                                            (<?= $view->e($otherChest->location) ?>)
-                                                        <?php endif; ?>
-                                                    </option>
-                                                <?php endforeach; ?>
-                                            </select>
-                                        </div>
-
-                                        <div class="putaway-row__field">
-                                            <label class="form-label">Umbuchen</label>
-                                            <input
-                                                type="number"
-                                                name="transfer_qty"
-                                                min="1"
-                                                max="<?= $view->e($pItem['quantity']) ?>"
-                                                step="1"
-                                                required
-                                                class="form-control form-control--compact inventory-qty-input"
-                                                value="<?= $view->e($pItem['quantity']) ?>"
-                                                data-putaway-transfer-input
-                                            >
-                                        </div>
-
-                                        <div class="putaway-row__field">
-                                            <label class="form-label">Bestand Ziel danach</label>
-                                            <input
-                                                type="number"
-                                                name="target_final_qty"
-                                                min="0"
-                                                max="1000000000"
-                                                step="1"
-                                                required
-                                                class="form-control form-control--compact inventory-qty-input"
-                                                value="<?= $view->e($pItem['quantity']) ?>"
-                                                data-putaway-target-after-input
-                                            >
-                                            <span class="form-help putaway-corr-hint" data-putaway-corr-hint>
-                                                Nach Kistenwahl wird Soll danach geladen.
-                                            </span>
-                                        </div>
-
-                                        <div class="putaway-row__action">
-                                            <button type="submit" class="btn btn--secondary btn--sm">
-                                                Umbuchen
-                                            </button>
-                                        </div>
-                                    </form>
+                                <?php if ($plan['unplacedRegularQty'] > 0): ?>
+                                    <p class="form-help form-section-gap--xs text-muted">
+                                        <strong>Hinweis:</strong>
+                                        <?= $view->e(number_format($plan['unplacedRegularQty'], 0, ',', '.')) ?> Stk.
+                                        konnten keinem regulären Lagerplatz automatisch zugewiesen werden – wähle unten eine
+                                        andere Zielkiste oder lege direkt eine neue Kiste an.
+                                    </p>
                                 <?php endif; ?>
+
+                                <?php if ($plan['unplacedDisposalQty'] > 0): ?>
+                                    <p class="form-help form-section-gap--xs text-muted">
+                                        <strong>Hinweis (Überschuss):</strong>
+                                        <?= $view->e(number_format($plan['unplacedDisposalQty'], 0, ',', '.')) ?> Stk.
+                                        über Maximalbestand finden in keinem aktiven Vernichter Platz – bitte Vernichter
+                                        leeren oder unten ein Ziel wählen/anlegen.
+                                    </p>
+                                <?php endif; ?>
+
+                                <!-- Andere Zielkiste wählen per einheitlicher Smart-Search + Kisten-Quick-Create -->
+                                <form
+                                    method="post"
+                                    action="<?= $view->e($view->url('/inventory/rapid/transfer')) ?>"
+                                    class="putaway-row-form putaway-row-form--custom"
+                                    data-putaway-custom-form
+                                    data-stock-endpoint="<?= $view->e($view->url('/api/stock')) ?>"
+                                    data-item-id="<?= $view->e($itemId) ?>"
+                                    data-stack-size="<?= $view->e($pItem['stackSize']) ?>"
+                                    data-source-qty="<?= $view->e($pItem['quantity']) ?>"
+                                    data-target-current-qty="0"
+                                >
+                                    <input type="hidden" name="_csrf_token" value="<?= $view->e($csrfToken) ?>">
+                                    <input type="hidden" name="scope" value="<?= $view->e($scope) ?>">
+                                    <input type="hidden" name="location" value="<?= $view->e($location) ?>">
+                                    <input type="hidden" name="step" value="<?= $view->e($step) ?>">
+                                    <input type="hidden" name="from_chest_id" value="<?= $view->e($currentChest->id) ?>">
+                                    <input type="hidden" name="item_id" value="<?= $view->e($itemId) ?>">
+
+                                    <div class="putaway-row__target">
+                                        <label class="form-label" for="putaway-custom-chest-<?= $view->e($itemId) ?>">
+                                            Andere Zielkiste wählen
+                                        </label>
+                                        <div
+                                            class="smart-search"
+                                            data-smart-search
+                                            data-endpoint="<?= $view->e($view->url('/api/search/chests')) ?>"
+                                            data-mode="select"
+                                            data-min-chars="0"
+                                            data-quick-create="chest"
+                                            data-putaway-only="1"
+                                            data-exclude-chest-id="<?= $view->e($currentChest->id) ?>"
+                                        >
+                                            <input
+                                                type="hidden"
+                                                name="to_chest_id"
+                                                value=""
+                                                data-smart-search-value
+                                                data-putaway-custom-chest-id
+                                            >
+                                            <input
+                                                id="putaway-custom-chest-<?= $view->e($itemId) ?>"
+                                                name="to_chest_label"
+                                                type="text"
+                                                class="form-control form-control--compact"
+                                                placeholder="Zielkiste suchen (z. B. 22 → Küche 2-2) oder neu anlegen …"
+                                                autocomplete="off"
+                                                required
+                                                role="combobox"
+                                                aria-autocomplete="list"
+                                                aria-expanded="false"
+                                                aria-controls="putaway-custom-chest-list-<?= $view->e($itemId) ?>"
+                                                data-smart-search-input
+                                            >
+                                            <ul
+                                                id="putaway-custom-chest-list-<?= $view->e($itemId) ?>"
+                                                class="smart-search__list"
+                                                role="listbox"
+                                                aria-label="Zielkisten-Vorschläge"
+                                                hidden
+                                                data-smart-search-list
+                                            ></ul>
+                                        </div>
+                                    </div>
+
+                                    <div class="putaway-row__field">
+                                        <label class="form-label" for="putaway-custom-transfer-<?= $view->e($itemId) ?>">
+                                            Umbuchen
+                                        </label>
+                                        <input
+                                            id="putaway-custom-transfer-<?= $view->e($itemId) ?>"
+                                            type="number"
+                                            name="transfer_qty"
+                                            min="1"
+                                            max="<?= $view->e($pItem['quantity']) ?>"
+                                            step="1"
+                                            required
+                                            class="form-control form-control--compact inventory-qty-input"
+                                            value="<?= $view->e($pItem['quantity']) ?>"
+                                            data-putaway-transfer-input
+                                        >
+                                    </div>
+
+                                    <div class="putaway-row__field">
+                                        <label class="form-label" for="putaway-custom-after-<?= $view->e($itemId) ?>">
+                                            Bestand Ziel danach
+                                        </label>
+                                        <input
+                                            id="putaway-custom-after-<?= $view->e($itemId) ?>"
+                                            type="number"
+                                            name="target_final_qty"
+                                            min="0"
+                                            max="1000000000"
+                                            step="1"
+                                            required
+                                            class="form-control form-control--compact inventory-qty-input"
+                                            value="<?= $view->e($pItem['quantity']) ?>"
+                                            data-putaway-target-after-input
+                                        >
+                                        <span class="form-help putaway-corr-hint" data-putaway-corr-hint>
+                                            Nach Kistenwahl wird Soll danach geladen.
+                                        </span>
+                                    </div>
+
+                                    <div class="putaway-row__action">
+                                        <button type="submit" class="btn btn--secondary btn--sm">
+                                            Umbuchen
+                                        </button>
+                                    </div>
+                                </form>
                             </div>
                         <?php endforeach; ?>
                     </div>

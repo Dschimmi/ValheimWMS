@@ -745,7 +745,7 @@
             const transferInput = formEl.querySelector('[data-putaway-transfer-input]');
             const targetAfterInput = formEl.querySelector('[data-putaway-target-after-input]');
             const hintEl = formEl.querySelector('[data-putaway-corr-hint]');
-            const customChestSelect = formEl.querySelector('[data-putaway-custom-chest]');
+            const isCustomForm = formEl.hasAttribute('data-putaway-custom-form');
 
             if (
                 !(transferInput instanceof HTMLInputElement)
@@ -805,20 +805,28 @@
                 updateHint();
             });
 
-            // Bei freier Zielkisten-Auswahl: aktuellen Ziel-Bestand live per /api/stock laden
-            if (customChestSelect instanceof HTMLSelectElement) {
+            // Bei freier Zielkisten-Auswahl (Smart-Search): aktuellen Ziel-Bestand & Kapazität live laden
+            if (isCustomForm) {
                 const endpoint = formEl.dataset.stockEndpoint || '';
                 const itemId = formEl.dataset.itemId || '';
+                const stackSize = Math.max(1, Number.parseInt(formEl.dataset.stackSize || '1', 10));
+                const sourceQty = Math.max(1, Number.parseInt(formEl.dataset.sourceQty || '1', 10));
+                const customChestIdInput = formEl.querySelector('[data-putaway-custom-chest-id]');
 
-                customChestSelect.addEventListener('change', async () => {
-                    const chestId = customChestSelect.value.trim();
-                    if (!endpoint || !/^\d+$/.test(chestId) || !/^\d+$/.test(itemId)) {
-                        targetCurrentQty = 0;
-                        targetManuallyEdited = false;
-                        targetAfterInput.value = String(readTransferQty());
-                        hintEl.textContent = 'Nach Kistenwahl wird Soll danach geladen.';
+                formEl.addEventListener('smart-search:select', async (event) => {
+                    if (!(event instanceof CustomEvent) || !event.detail) {
                         return;
                     }
+
+                    const detail = event.detail;
+                    const chestId = String(detail.id || '').trim();
+                    if (!endpoint || !/^\d+$/.test(chestId) || !/^\d+$/.test(itemId)) {
+                        return;
+                    }
+
+                    const freeSlots = typeof detail.freeSlots === 'number'
+                        ? detail.freeSlots
+                        : (typeof detail.slotCapacity === 'number' ? detail.slotCapacity : null);
 
                     if (abortController) {
                         abortController.abort();
@@ -842,19 +850,110 @@
                         const payload = await response.json();
                         targetCurrentQty = typeof payload.quantity === 'number' ? payload.quantity : 0;
                         formEl.dataset.targetCurrentQty = String(targetCurrentQty);
+
+                        let maxAllowed = sourceQty;
+                        if (freeSlots !== null) {
+                            const partialSpace = (targetCurrentQty > 0 && (targetCurrentQty % stackSize) !== 0)
+                                ? (stackSize - (targetCurrentQty % stackSize))
+                                : 0;
+                            const maxFitQty = partialSpace + (Math.max(0, freeSlots) * stackSize);
+                            maxAllowed = Math.min(sourceQty, maxFitQty);
+                        }
+
+                        transferInput.max = String(Math.max(1, maxAllowed));
                         targetManuallyEdited = false;
-                        targetAfterInput.value = String(targetCurrentQty + readTransferQty());
+
+                        if (maxAllowed <= 0) {
+                            transferInput.value = '0';
+                            targetAfterInput.value = String(targetCurrentQty);
+                            hintEl.classList.remove('delta-positive', 'delta-neutral');
+                            hintEl.classList.add('delta-negative');
+                            hintEl.textContent = `Warnung: Kiste hat rechnerisch 0 freie Slots (Bestand: ${numberFormatter.format(targetCurrentQty)} Stk.).`;
+                            return;
+                        }
+
+                        transferInput.value = String(maxAllowed);
+                        targetAfterInput.value = String(targetCurrentQty + maxAllowed);
                         updateHint();
+
+                        if (maxAllowed < sourceQty) {
+                            hintEl.textContent += ` · Max. Platz: ${numberFormatter.format(maxAllowed)} Stk.`;
+                        }
                     } catch (error) {
                         if (error instanceof DOMException && error.name === 'AbortError') {
                             return;
                         }
                     }
                 });
+
+                formEl.addEventListener('input', (event) => {
+                    if (
+                        event.target instanceof HTMLInputElement
+                        && event.target.hasAttribute('data-smart-search-input')
+                        && customChestIdInput instanceof HTMLInputElement
+                    ) {
+                        window.setTimeout(() => {
+                            if (customChestIdInput.value.trim() === '') {
+                                targetCurrentQty = 0;
+                                targetManuallyEdited = false;
+                                transferInput.max = String(sourceQty);
+                                hintEl.classList.remove('delta-positive', 'delta-negative');
+                                hintEl.classList.add('delta-neutral');
+                                hintEl.textContent = 'Nach Kistenwahl wird Soll danach geladen.';
+                            }
+                        }, 0);
+                    }
+                });
+            } else {
+                updateHint();
+            }
+        });
+    }
+
+    /**
+     * Steuert das Aufklappen und Schließen der Inline-Korrekturformulare in der Einlagerungsliste.
+     */
+    function initRapidCorrectForms() {
+        const blocks = document.querySelectorAll('[data-putaway-item-block]');
+        blocks.forEach((block) => {
+            if (!(block instanceof HTMLElement)) {
+                return;
             }
 
-            if (!(customChestSelect instanceof HTMLSelectElement)) {
-                updateHint();
+            const toggleBtn = block.querySelector('[data-rapid-correct-toggle]');
+            const correctForm = block.querySelector('[data-rapid-correct-form]');
+            const cancelBtn = block.querySelector('[data-rapid-correct-cancel]');
+
+            if (!(toggleBtn instanceof HTMLButtonElement) || !(correctForm instanceof HTMLFormElement)) {
+                return;
+            }
+
+            function closeCorrectForm(restoreFocus) {
+                correctForm.hidden = true;
+                toggleBtn.setAttribute('aria-expanded', 'false');
+                if (restoreFocus) {
+                    toggleBtn.focus();
+                }
+            }
+
+            toggleBtn.addEventListener('click', () => {
+                const willOpen = correctForm.hidden;
+                correctForm.hidden = !willOpen;
+                toggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+
+                if (willOpen) {
+                    const firstInput = correctForm.querySelector('[data-smart-search-input]');
+                    if (firstInput instanceof HTMLInputElement) {
+                        firstInput.focus();
+                        firstInput.select();
+                    }
+                }
+            });
+
+            if (cancelBtn instanceof HTMLButtonElement) {
+                cancelBtn.addEventListener('click', () => {
+                    closeCorrectForm(true);
+                });
             }
         });
     }
@@ -865,5 +964,6 @@
         initInventorySheet();
         initRapidInventory();
         initPutawayForms();
+        initRapidCorrectForms();
     });
 })();

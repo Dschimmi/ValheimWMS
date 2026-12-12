@@ -13,12 +13,15 @@ declare(strict_types=1);
  *     name: string,
  *     code: string,
  *     location: string,
+ *     storage_type: string,
  *     chest_type: string,
  *     chest_count: string,
  *     slot_capacity: string,
  *     notes: string
  * } $formData
  * @var array<string, string> $errors
+ * @var array<int, string> $storageTypeOptions
+ * @var list<array{id: int, label: string, description: string, badgeClass: string}> $storageTypeDetails
  * @var array<string, string> $chestTypeOptions
  * @var list<string> $existingLocations
  */
@@ -139,6 +142,38 @@ $subtitle = ($isEdit && $chest !== null)
         </div>
 
         <div class="form-grid form-section-gap">
+            <div class="form-group">
+                <label class="form-label" for="chest-storage-type">
+                    Lagerplatz-Typ <span class="required-mark" aria-hidden="true">*</span>
+                </label>
+                <select
+                    id="chest-storage-type"
+                    name="storage_type"
+                    class="form-control<?= isset($errors['storage_type']) ? ' is-invalid' : '' ?>"
+                    required
+                    aria-invalid="<?= isset($errors['storage_type']) ? 'true' : 'false' ?>"
+                    aria-describedby="<?= isset($errors['storage_type']) ? 'error-chest-storage-type' : 'help-chest-storage-type' ?>"
+                >
+                    <?php foreach ($storageTypeOptions as $typeId => $typeLabel): ?>
+                        <option
+                            value="<?= $view->e((string) $typeId) ?>"
+                            <?= $formData['storage_type'] === (string) $typeId ? 'selected' : '' ?>
+                        >
+                            <?= $view->e($typeLabel) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+                <?php if (isset($errors['storage_type'])): ?>
+                    <p id="error-chest-storage-type" class="field-error" role="alert">
+                        <?= $view->e($errors['storage_type']) ?>
+                    </p>
+                <?php else: ?>
+                    <span id="help-chest-storage-type" class="form-help">
+                        Standardlager = reguläres Ziel · Vernichter = Überschüsse &gt; Max · Sperrlager = reserviert · Wareneingang = Puffer.
+                    </span>
+                <?php endif; ?>
+            </div>
+
             <div class="form-group">
                 <label class="form-label" for="chest-type">
                     Kistentyp <span class="required-mark" aria-hidden="true">*</span>

@@ -203,6 +203,9 @@ $router->get('/api/stock', static function () use ($bookingController): void {
 $router->post('/api/items/quick-create', static function () use ($itemController): void {
     $itemController->quickCreate();
 });
+$router->post('/api/chests/quick-create', static function () use ($chestController): void {
+    $chestController->quickCreate();
+});
 
 // Lagerplätze / Kisten (statische Routen vor {id} registrieren!)
 $router->get('/chests', static function () use ($chestController): void {
@@ -279,6 +282,9 @@ $router->post('/inventory/rapid', static function () use ($inventoryController):
 });
 $router->post('/inventory/rapid/transfer', static function () use ($inventoryController): void {
     $inventoryController->quickTransfer();
+});
+$router->post('/inventory/rapid/correct', static function () use ($inventoryController): void {
+    $inventoryController->correctRapidItem();
 });
 
 // Rezepte & Crafting-Abgleich (statische Routen vor {id} registrieren!)
