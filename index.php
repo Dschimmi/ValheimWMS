@@ -286,6 +286,9 @@ $router->post('/inventory/rapid/transfer', static function () use ($inventoryCon
 $router->post('/inventory/rapid/correct', static function () use ($inventoryController): void {
     $inventoryController->correctRapidItem();
 });
+$router->get('/putaway', static function () use ($inventoryController): void {
+    $inventoryController->putaway();
+});
 
 // Rezepte & Crafting-Abgleich (statische Routen vor {id} registrieren!)
 $router->get('/recipes', static function () use ($recipeController): void {

@@ -17,15 +17,55 @@ $fullTitle = (isset($pageTitle) && $pageTitle !== '')
     ? $pageTitle . ' – ' . $appName
     : $appName;
 
-/** @var list<array{label: string, path: string, enabled: bool, milestone: string}> $navItems */
-$navItems = [
-    ['label' => 'Dashboard', 'path' => '/',          'enabled' => true,  'milestone' => 'v0.1.0'],
-    ['label' => 'Kisten',    'path' => '/chests',    'enabled' => true, 'milestone' => 'v0.2.0'],
-    ['label' => 'Items',     'path' => '/items',     'enabled' => true, 'milestone' => 'v0.2.0'],
-    ['label' => 'Buchungen', 'path' => '/bookings',  'enabled' => true, 'milestone' => 'v0.3.0'],
-    ['label' => 'Inventur',  'path' => '/inventory', 'enabled' => true, 'milestone' => 'v0.3.0'],
-    ['label' => 'Rezepte',   'path' => '/recipes',   'enabled' => true, 'milestone' => 'v0.4.0'],
-    ['label' => 'Import',    'path' => '/import',    'enabled' => true,  'milestone' => 'v0.7.0'],
+$bookingGroupActive = $view->isActive('/bookings')
+    || $view->isActive('/inventory')
+    || $view->isActive('/putaway');
+
+$settingsGroupActive = $view->isActive('/chests')
+    || $view->isActive('/items')
+    || $view->isActive('/import');
+
+/** @var list<array{label: string, path: string, active: bool}> $bookingSubItems */
+$bookingSubItems = [
+    [
+        'label'  => 'Buchungen & Journal',
+        'path'   => '/bookings',
+        'active' => $view->isActive('/bookings'),
+    ],
+    [
+        'label'  => 'Standard-Inventur',
+        'path'   => '/inventory',
+        'active' => $view->isActive('/inventory') && !$view->isActive('/inventory/rapid'),
+    ],
+    [
+        'label'  => 'Schnell-Inventur',
+        'path'   => '/inventory/rapid',
+        'active' => $view->isActive('/inventory/rapid'),
+    ],
+    [
+        'label'  => 'Einlagerungen',
+        'path'   => '/putaway',
+        'active' => $view->isActive('/putaway'),
+    ],
+];
+
+/** @var list<array{label: string, path: string, active: bool}> $settingsSubItems */
+$settingsSubItems = [
+    [
+        'label'  => 'Kisten',
+        'path'   => '/chests',
+        'active' => $view->isActive('/chests'),
+    ],
+    [
+        'label'  => 'Items',
+        'path'   => '/items',
+        'active' => $view->isActive('/items'),
+    ],
+    [
+        'label'  => 'Stammdaten-Import',
+        'path'   => '/import',
+        'active' => $view->isActive('/import'),
+    ],
 ];
 ?>
 <!DOCTYPE html>
@@ -35,6 +75,7 @@ $navItems = [
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= $view->e($fullTitle) ?></title>
     <link rel="stylesheet" href="<?= $view->e($view->asset('css/style.css')) ?>">
+    <script src="<?= $view->e($view->asset('js/nav.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/smart-search.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/inventory.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/recipes.js')) ?>" defer></script>
@@ -45,78 +86,159 @@ $navItems = [
 
     <header class="site-header">
         <div class="container header-inner">
-            <a class="brand" href="<?= $view->e($view->url('/')) ?>">
-                <span class="brand-title"><?= $view->e($appName) ?></span>
-                <span class="brand-version">v<?= $view->e($appVersion) ?></span>
-            </a>
+            <div class="header-left">
+                <a class="brand" href="<?= $view->e($view->url('/')) ?>">
+                    <span class="brand-title"><?= $view->e($appName) ?></span>
+                    <span class="brand-version">v<?= $view->e($appVersion) ?></span>
+                </a>
 
-            <nav class="main-nav" aria-label="Hauptnavigation">
-                <ul class="nav-list">
-                    <?php foreach ($navItems as $item): ?>
+                <nav class="main-nav" aria-label="Hauptnavigation">
+                    <ul class="nav-list">
                         <li class="nav-item">
-                            <?php if ($item['enabled']): ?>
-                                <?php $active = $view->isActive($item['path']); ?>
-                                <a
-                                    class="nav-link<?= $active ? ' is-active' : '' ?>"
-                                    href="<?= $view->e($view->url($item['path'])) ?>"
-                                    <?= $active ? 'aria-current="page"' : '' ?>
-                                >
-                                    <?= $view->e($item['label']) ?>
-                                </a>
-                            <?php else: ?>
-                                <span
-                                    class="nav-link is-disabled"
-                                    aria-disabled="true"
-                                    title="Geplant ab <?= $view->e($item['milestone']) ?>"
-                                >
-                                    <?= $view->e($item['label']) ?>
-                                </span>
-                            <?php endif; ?>
+                            <?php $dashboardActive = $view->isActive('/'); ?>
+                            <a
+                                class="nav-link<?= $dashboardActive ? ' is-active' : '' ?>"
+                                href="<?= $view->e($view->url('/')) ?>"
+                                <?= $dashboardActive ? 'aria-current="page"' : '' ?>
+                            >
+                                Dashboard
+                            </a>
                         </li>
-                    <?php endforeach; ?>
-                </ul>
-            </nav>
-            <form
-                class="header-search"
-                role="search"
-                method="get"
-                action="<?= $view->e($view->url('/items')) ?>"
-                aria-label="Globale Schnellsuche"
-            >
-                <label class="sr-only" for="global-smart-search">
-                    Item, Lagerplatz oder Rezept schnell suchen
-                </label>
-                <div
-                    class="smart-search"
-                    data-smart-search
-                    data-endpoint="<?= $view->e($view->url('/api/search/global')) ?>"
-                    data-mode="navigate"
-                    data-show-type="1"
-                    data-limit="10"
+
+                        <li class="nav-item nav-dropdown" data-nav-dropdown>
+                            <button
+                                type="button"
+                                class="nav-link nav-dropdown__toggle<?= $bookingGroupActive ? ' is-active' : '' ?>"
+                                aria-expanded="false"
+                                aria-controls="nav-menu-bookings"
+                                data-nav-dropdown-toggle
+                            >
+                                <span>Buchungen</span>
+                                <span class="nav-caret" aria-hidden="true">▾</span>
+                            </button>
+                            <ul
+                                id="nav-menu-bookings"
+                                class="nav-dropdown__menu"
+                                hidden
+                                data-nav-dropdown-menu
+                            >
+                                <?php foreach ($bookingSubItems as $sub): ?>
+                                    <li>
+                                        <a
+                                            class="nav-dropdown__link<?= $sub['active'] ? ' is-active' : '' ?>"
+                                            href="<?= $view->e($view->url($sub['path'])) ?>"
+                                            <?= $sub['active'] ? 'aria-current="page"' : '' ?>
+                                        >
+                                            <?= $view->e($sub['label']) ?>
+                                        </a>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                        </li>
+
+                        <li class="nav-item">
+                            <?php $recipesActive = $view->isActive('/recipes'); ?>
+                            <a
+                                class="nav-link<?= $recipesActive ? ' is-active' : '' ?>"
+                                href="<?= $view->e($view->url('/recipes')) ?>"
+                                <?= $recipesActive ? 'aria-current="page"' : '' ?>
+                            >
+                                Rezepte
+                            </a>
+                        </li>
+                    </ul>
+                </nav>
+            </div>
+
+            <div class="header-right">
+                <form
+                    class="header-search"
+                    role="search"
+                    method="get"
+                    action="<?= $view->e($view->url('/items')) ?>"
+                    aria-label="Globale Schnellsuche"
                 >
-                    <input
-                        id="global-smart-search"
-                        name="q"
-                        type="search"
-                        class="form-control"
-                        placeholder="Schnellsuche: Item, Lagerplatz oder Rezept …"
-                        autocomplete="off"
-                        role="combobox"
-                        aria-autocomplete="list"
-                        aria-expanded="false"
-                        aria-controls="global-smart-search-listbox"
-                        data-smart-search-input
+                    <label class="sr-only" for="global-smart-search">
+                        Item, Lagerplatz oder Rezept schnell suchen
+                    </label>
+                    <div
+                        class="smart-search"
+                        data-smart-search
+                        data-endpoint="<?= $view->e($view->url('/api/search/global')) ?>"
+                        data-mode="navigate"
+                        data-show-type="1"
+                        data-limit="10"
                     >
+                        <input
+                            id="global-smart-search"
+                            name="q"
+                            type="search"
+                            class="form-control"
+                            placeholder="Schnellsuche: Item, Lagerplatz oder Rezept …"
+                            autocomplete="off"
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-expanded="false"
+                            aria-controls="global-smart-search-listbox"
+                            data-smart-search-input
+                        >
+                        <ul
+                            id="global-smart-search-listbox"
+                            class="smart-search__list"
+                            role="listbox"
+                            aria-label="Globale Suchvorschläge"
+                            hidden
+                            data-smart-search-list
+                        ></ul>
+                    </div>
+                </form>
+
+                <div class="nav-dropdown nav-dropdown--right" data-nav-dropdown>
+                    <button
+                        type="button"
+                        class="nav-link nav-gear-btn<?= $settingsGroupActive ? ' is-active' : '' ?>"
+                        aria-label="Stammdaten und Einstellungen"
+                        title="Stammdaten &amp; Einstellungen (Kisten, Items, Import)"
+                        aria-expanded="false"
+                        aria-controls="nav-menu-settings"
+                        data-nav-dropdown-toggle
+                    >
+                        <svg
+                            class="nav-gear-icon"
+                            viewBox="0 0 24 24"
+                            width="18"
+                            height="18"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <circle cx="12" cy="12" r="3"></circle>
+                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                        </svg>
+                    </button>
                     <ul
-                        id="global-smart-search-listbox"
-                        class="smart-search__list"
-                        role="listbox"
-                        aria-label="Globale Suchvorschläge"
+                        id="nav-menu-settings"
+                        class="nav-dropdown__menu nav-dropdown__menu--right"
                         hidden
-                        data-smart-search-list
-                    ></ul>
+                        data-nav-dropdown-menu
+                    >
+                        <?php foreach ($settingsSubItems as $sub): ?>
+                            <li>
+                                <a
+                                    class="nav-dropdown__link<?= $sub['active'] ? ' is-active' : '' ?>"
+                                    href="<?= $view->e($view->url($sub['path'])) ?>"
+                                    <?= $sub['active'] ? 'aria-current="page"' : '' ?>
+                                >
+                                    <?= $view->e($sub['label']) ?>
+                                </a>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
                 </div>
-            </form>
+            </div>
         </div>
     </header>
 

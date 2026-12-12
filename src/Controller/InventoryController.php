@@ -215,6 +215,45 @@ final class InventoryController
     }
 
     /**
+     * Einstiegsübersicht für offene Einlagerungen (Menüpunkt: Buchungen -> Einlagerungen).
+     *
+     * GET /putaway
+     */
+    public function putaway(): void
+    {
+        $allChests = $this->smartSearch->rank(
+            $this->chestRepository->findAll(false),
+            '',
+            static fn (Chest $c): string => $c->name
+        );
+
+        /** @var list<Chest> $inboundChests */
+        $inboundChests = [];
+        /** @var list<Chest> $otherStockedChests */
+        $otherStockedChests = [];
+
+        foreach ($allChests as $chest) {
+            if ($chest->totalUnits <= 0) {
+                continue;
+            }
+
+            if (!$chest->storageType->allowsDirectPutaway()) {
+                $inboundChests[] = $chest;
+            } else {
+                $otherStockedChests[] = $chest;
+            }
+        }
+
+        $this->view->renderResponse('inventory/putaway', [
+            'pageTitle'          => 'Einlagerungen',
+            'flash'              => $this->session->consumeFlash(),
+            'csrfToken'          => $this->session->getCsrfToken(),
+            'inboundChests'      => $inboundChests,
+            'otherStockedChests' => $otherStockedChests,
+        ]);
+    }
+
+    /**
      * Schnell-Inventur-Dialog mit expliziter Lagerbereichs-Auswahl, Tastatur-Erfassung
      * und Einlagerungsvorschlägen inklusive Zielkisten-Ist-Korrektur (v0.7.3).
      *
