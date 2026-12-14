@@ -80,6 +80,7 @@ $settingsSubItems = [
     <script src="<?= $view->e($view->asset('js/inventory.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/recipes.js')) ?>" defer></script>
     <script src="<?= $view->e($view->asset('js/import.js')) ?>" defer></script>
+    <script src="<?= $view->e($view->asset('js/chest-matrix.js')) ?>" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Zum Hauptinhalt springen</a>

@@ -228,6 +228,367 @@ final class ChestController
     }
 
     /**
+     * Zeigt den flexiblen Regal- / Lagerplatz-Generator (0D bis 3D: Präfix, Zeile, Säule, Ebene).
+     *
+     * GET /chests/matrix
+     */
+    public function createMatrix(): void
+    {
+        $this->renderMatrixForm(
+            formData: [
+                'prefix'        => '',
+                'row_from'      => '',
+                'row_to'        => '',
+                'col_from'      => '',
+                'col_to'        => '',
+                'level_from'    => '',
+                'level_to'      => '',
+                'separator'     => '-',
+                'location'      => '',
+                'storage_type'  => (string) StandardStorageType::ID,
+                'chest_type'    => ChestType::HOLZ->value,
+                'chest_count'   => '1',
+                'slot_capacity' => '',
+                'notes'         => '',
+            ],
+            errors: [],
+            statusCode: 200
+        );
+    }
+
+    /**
+     * Validiert und erzeugt alle generierten Lagerplätze (überspringt bereits existierende Namen).
+     *
+     * POST /chests/matrix
+     */
+    public function storeMatrix(): void
+    {
+        $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
+            ? $_POST['_csrf_token']
+            : null;
+
+        if (!$this->session->validateCsrfToken($token)) {
+            $this->session->setFlash('error', 'Ungültiges Sicherheitstoken (CSRF). Bitte Formular erneut absenden.');
+            $this->redirect('/chests/matrix');
+            return;
+        }
+
+        $formData = [
+            'prefix'        => trim((string) ($_POST['prefix'] ?? '')),
+            'row_from'      => trim((string) ($_POST['row_from'] ?? '')),
+            'row_to'        => trim((string) ($_POST['row_to'] ?? '')),
+            'col_from'      => trim((string) ($_POST['col_from'] ?? '')),
+            'col_to'        => trim((string) ($_POST['col_to'] ?? '')),
+            'level_from'    => trim((string) ($_POST['level_from'] ?? '')),
+            'level_to'      => trim((string) ($_POST['level_to'] ?? '')),
+            'separator'     => (string) ($_POST['separator'] ?? '-'),
+            'location'      => trim((string) ($_POST['location'] ?? '')),
+            'storage_type'  => trim((string) ($_POST['storage_type'] ?? (string) StandardStorageType::ID)),
+            'chest_type'    => trim((string) ($_POST['chest_type'] ?? ChestType::HOLZ->value)),
+            'chest_count'   => trim((string) ($_POST['chest_count'] ?? '1')),
+            'slot_capacity' => trim((string) ($_POST['slot_capacity'] ?? '')),
+            'notes'         => trim((string) ($_POST['notes'] ?? '')),
+        ];
+
+        $errors = [];
+
+        if ($formData['prefix'] !== '' && mb_strlen($formData['prefix'], 'UTF-8') > 60) {
+            $errors['prefix'] = 'Das Präfix darf maximal 60 Zeichen lang sein.';
+        }
+
+        $allowedSeparators = ['-', '.', '/', '_', ' '];
+        if (!in_array($formData['separator'], $allowedSeparators, true)) {
+            $formData['separator'] = '-';
+        }
+
+        $rowRange = $this->parseMatrixRange($formData['row_from'], $formData['row_to'], 'row', 'Zeile / Regal', $errors);
+        $colRange = $this->parseMatrixRange($formData['col_from'], $formData['col_to'], 'col', 'Säule', $errors);
+        $levelRange = $this->parseMatrixRange($formData['level_from'], $formData['level_to'], 'level', 'Ebene', $errors);
+
+        if ($formData['prefix'] === '' && $rowRange === null && $colRange === null && $levelRange === null) {
+            $errors['prefix'] = 'Bitte gib mindestens ein Präfix oder eine Dimension (Zeile, Säule, Ebene) an.';
+        }
+
+        if ($formData['location'] !== '' && mb_strlen($formData['location'], 'UTF-8') > 100) {
+            $errors['location'] = 'Der Standort darf maximal 100 Zeichen lang sein.';
+        }
+
+        $storageType = StorageTypeRegistry::tryFromInput($formData['storage_type']);
+        if ($storageType === null) {
+            $errors['storage_type'] = 'Bitte wähle einen gültigen Lagerplatz-Typ aus.';
+        }
+
+        $chestType = ChestType::tryFromInput($formData['chest_type']);
+        if ($chestType === null) {
+            $errors['chest_type'] = 'Bitte wähle einen gültigen Kistentyp aus.';
+        }
+
+        $chestCount = null;
+        if ($formData['chest_count'] === '' || !ctype_digit($formData['chest_count'])) {
+            $errors['chest_count'] = 'Bitte gib eine ganze Zahl ab 1 für die Anzahl der Kisten pro Platz an.';
+        } else {
+            $parsedCount = (int) $formData['chest_count'];
+            if ($parsedCount < 1 || $parsedCount > 1000) {
+                $errors['chest_count'] = 'Die Kistenanzahl muss zwischen 1 und 1.000 liegen.';
+            } else {
+                $chestCount = $parsedCount;
+            }
+        }
+
+        $slotCapacity = null;
+        if ($formData['slot_capacity'] === '') {
+            if ($chestType !== null && $chestCount !== null) {
+                $slotCapacity = $chestType->calculateSlots($chestCount);
+            }
+        } elseif (!ctype_digit($formData['slot_capacity'])) {
+            $errors['slot_capacity'] = 'Die Slot-Kapazität muss eine ganze Zahl sein (oder leer für Automatik).';
+        } else {
+            $parsedSlots = (int) $formData['slot_capacity'];
+            if ($parsedSlots < 1 || $parsedSlots > 65535) {
+                $errors['slot_capacity'] = 'Die Slot-Kapazität muss zwischen 1 und 65.535 liegen.';
+            } else {
+                $slotCapacity = $parsedSlots;
+            }
+        }
+
+        if ($formData['notes'] !== '' && mb_strlen($formData['notes'], 'UTF-8') > 2000) {
+            $errors['notes'] = 'Die Notiz darf maximal 2.000 Zeichen lang sein.';
+        }
+
+        // Gesamtanzahl vorab gegen Schutzlimit prüfen (max. 200 Plätze pro Durchlauf)
+        $maxPerBatch = 200;
+        $plannedCount = 1;
+        foreach ([$rowRange, $colRange, $levelRange] as $range) {
+            if ($range !== null) {
+                $plannedCount *= ($range['to'] - $range['from'] + 1);
+            }
+        }
+        if ($plannedCount > $maxPerBatch) {
+            $errors['general'] = sprintf(
+                'Es würden %s Lagerplätze erzeugt – pro Durchlauf sind maximal %d zulässig.',
+                number_format($plannedCount, 0, ',', '.'),
+                $maxPerBatch
+            );
+        }
+
+        $generatedNames = [];
+        if ($errors === []) {
+            $generatedNames = $this->generateMatrixNames(
+                $formData['prefix'],
+                $rowRange,
+                $colRange,
+                $levelRange,
+                $formData['separator']
+            );
+
+            foreach ($generatedNames as $genName) {
+                if (mb_strlen($genName, 'UTF-8') > 100) {
+                    $errors['prefix'] = 'Mindestens ein generierter Lagerplatzname überschreitet 100 Zeichen.';
+                    break;
+                }
+            }
+        }
+
+        if (
+            $errors !== []
+            || $storageType === null
+            || $chestType === null
+            || $chestCount === null
+            || $slotCapacity === null
+            || $generatedNames === []
+        ) {
+            $this->renderMatrixForm($formData, $errors, 422);
+            return;
+        }
+
+        $createdCount = 0;
+        /** @var list<string> $skippedNames */
+        $skippedNames = [];
+        $locationVal = $formData['location'] !== '' ? $formData['location'] : null;
+        $notesVal = $formData['notes'] !== '' ? $formData['notes'] : null;
+
+        foreach ($generatedNames as $chestName) {
+            if ($this->chestRepository->nameExists($chestName)) {
+                $skippedNames[] = $chestName;
+                continue;
+            }
+
+            $this->chestRepository->create(
+                name: $chestName,
+                code: null,
+                location: $locationVal,
+                chestType: $chestType,
+                chestCount: $chestCount,
+                slotCapacity: $slotCapacity,
+                notes: $notesVal,
+                storageType: $storageType
+            );
+            $createdCount++;
+        }
+
+        $first = $generatedNames[0];
+        $last = $generatedNames[count($generatedNames) - 1];
+        $rangeLabel = count($generatedNames) > 1 ? $first . ' bis ' . $last : $first;
+
+        if ($createdCount === 0) {
+            $this->session->setFlash(
+                'warning',
+                sprintf(
+                    'Alle %d generierten Lagerplätze (%s) existierten bereits – keine neuen Plätze angelegt.',
+                    count($skippedNames),
+                    $rangeLabel
+                )
+            );
+        } elseif ($skippedNames !== []) {
+            $this->session->setFlash(
+                'success',
+                sprintf(
+                    '%d Lagerplätze neu angelegt (%s), %d bereits vorhandene übersprungen.',
+                    $createdCount,
+                    $rangeLabel,
+                    count($skippedNames)
+                )
+            );
+        } else {
+            $this->session->setFlash(
+                'success',
+                sprintf('%d Lagerplätze erfolgreich angelegt (%s).', $createdCount, $rangeLabel)
+            );
+        }
+
+        $this->redirect('/chests');
+    }
+
+    /**
+     * Parst einen optionalen Von-Bis-Bereich für den Regal-Generator.
+     *
+     * @param array<string, string> $errors
+     * @return array{from: int, to: int}|null
+     */
+    private function parseMatrixRange(
+        string $rawFrom,
+        string $rawTo,
+        string $fieldKey,
+        string $label,
+        array &$errors
+    ): ?array {
+        if ($rawFrom === '' && $rawTo === '') {
+            return null;
+        }
+
+        if ($rawFrom === '' && $rawTo !== '') {
+            $errors[$fieldKey] = sprintf('Bitte gib für %s auch einen Startwert („Von“) an.', $label);
+            return null;
+        }
+
+        $effectiveTo = $rawTo !== '' ? $rawTo : $rawFrom;
+
+        if (!ctype_digit($rawFrom) || !ctype_digit($effectiveTo)) {
+            $errors[$fieldKey] = sprintf('%s muss aus ganzen Zahlen ab 0 bestehen.', $label);
+            return null;
+        }
+
+        $from = (int) $rawFrom;
+        $to = (int) $effectiveTo;
+
+        if ($from > 9999 || $to > 9999) {
+            $errors[$fieldKey] = sprintf('%s darf maximal bis 9.999 reichen.', $label);
+            return null;
+        }
+
+        if ($to < $from) {
+            $errors[$fieldKey] = sprintf('Bei %s darf „Bis“ (%d) nicht kleiner als „Von“ (%d) sein.', $label, $to, $from);
+            return null;
+        }
+
+        return ['from' => $from, 'to' => $to];
+    }
+
+    /**
+     * Erzeugt die geordnete Liste aller Lagerplatznamen aus Präfix und aktiven Dimensionen.
+     *
+     * @param array{from: int, to: int}|null $rowRange
+     * @param array{from: int, to: int}|null $colRange
+     * @param array{from: int, to: int}|null $levelRange
+     * @return list<string>
+     */
+    private function generateMatrixNames(
+        string $prefix,
+        ?array $rowRange,
+        ?array $colRange,
+        ?array $levelRange,
+        string $separator
+    ): array {
+        $rows = $rowRange !== null ? range($rowRange['from'], $rowRange['to']) : [null];
+        $cols = $colRange !== null ? range($colRange['from'], $colRange['to']) : [null];
+        $levels = $levelRange !== null ? range($levelRange['from'], $levelRange['to']) : [null];
+
+        $names = [];
+        foreach ($rows as $r) {
+            foreach ($cols as $c) {
+                foreach ($levels as $l) {
+                    $coords = [];
+                    if ($r !== null) {
+                        $coords[] = (string) $r;
+                    }
+                    if ($c !== null) {
+                        $coords[] = (string) $c;
+                    }
+                    if ($l !== null) {
+                        $coords[] = (string) $l;
+                    }
+
+                    $coordStr = implode($separator, $coords);
+                    if ($prefix !== '' && $coordStr !== '') {
+                        $names[] = $prefix . ' ' . $coordStr;
+                    } elseif ($prefix !== '') {
+                        $names[] = $prefix;
+                    } elseif ($coordStr !== '') {
+                        $names[] = $coordStr;
+                    }
+                }
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * Rendert das Formular des Regal- / Lagerplatz-Generators.
+     *
+     * @param array{
+     *     prefix: string,
+     *     row_from: string,
+     *     row_to: string,
+     *     col_from: string,
+     *     col_to: string,
+     *     level_from: string,
+     *     level_to: string,
+     *     separator: string,
+     *     location: string,
+     *     storage_type: string,
+     *     chest_type: string,
+     *     chest_count: string,
+     *     slot_capacity: string,
+     *     notes: string
+     * } $formData
+     * @param array<string, string> $errors
+     */
+    private function renderMatrixForm(array $formData, array $errors, int $statusCode): void
+    {
+        $this->view->renderResponse('chests/matrix', [
+            'pageTitle'          => 'Regal / Serie anlegen',
+            'flash'              => $this->session->consumeFlash(),
+            'csrfToken'          => $this->session->getCsrfToken(),
+            'formData'           => $formData,
+            'errors'             => $errors,
+            'storageTypeOptions' => StorageTypeRegistry::options(),
+            'chestTypeOptions'   => ChestType::options(),
+            'existingLocations'  => $this->chestRepository->findDistinctLocations(true),
+        ], $statusCode);
+    }
+
+    /**
      * Zeigt das Bearbeitungsformular für einen bestehenden Lagerplatz.
      *
      * GET /chests/{id}/edit

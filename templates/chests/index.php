@@ -23,7 +23,10 @@ $hasActiveFilter = $filters['q'] !== '' || $filters['location'] !== '' || $filte
         <h1 id="chests-heading">Lagerplätze</h1>
         <p class="page-subtitle"><?= $view->e($countLabel) ?> angezeigt</p>
     </div>
-    <div>
+    <div class="row-actions">
+        <a class="btn btn--secondary" href="<?= $view->e($view->url('/chests/matrix')) ?>">
+            + Regal / Serie anlegen
+        </a>
         <a class="btn btn--primary" href="<?= $view->e($view->url('/chests/create')) ?>">
             + Neuer Lagerplatz
         </a>

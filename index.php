@@ -217,6 +217,12 @@ $router->get('/chests/create', static function () use ($chestController): void {
 $router->post('/chests/create', static function () use ($chestController): void {
     $chestController->store();
 });
+$router->get('/chests/matrix', static function () use ($chestController): void {
+    $chestController->createMatrix();
+});
+$router->post('/chests/matrix', static function () use ($chestController): void {
+    $chestController->storeMatrix();
+});
 $router->get('/chests/{id}', static function (array $params) use ($chestController): void {
     $chestController->show($params);
 });
