@@ -51,7 +51,7 @@ declare(strict_types=1);
  *         chestLocation: ?string,
  *         storageTypeLabel: string,
  *         storageTypeBadge: string,
- *         matchType: 'same_item'|'same_category'|'empty_chest'|'disposal',
+ *         matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal',
  *         targetCurrentQty: int,
  *         maxFitQty: int,
  *         defaultTransferQty: int,
@@ -736,6 +736,7 @@ $queueTotal = count($queue);
                                             <?php
                                             $matchBadge = match ($sug['matchType']) {
                                                 'same_item'     => ['class' => 'badge--success', 'label' => 'Liegt dort bereits'],
+                                                'same_group'    => ['class' => 'badge--info',    'label' => 'Gleiche Kistengruppe'],
                                                 'same_category' => ['class' => 'badge--warning', 'label' => 'Gleiche Kategorie'],
                                                 'empty_chest'   => ['class' => 'badge--info',    'label' => 'Leere Kiste'],
                                                 'disposal'      => ['class' => 'badge--warning', 'label' => $sug['storageTypeLabel'] . ' · Überschuss'],

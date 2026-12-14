@@ -55,7 +55,7 @@ final class PutawaySuggestionService
      *         chestLocation: ?string,
      *         storageTypeLabel: string,
      *         storageTypeBadge: string,
-     *         matchType: 'same_item'|'same_category'|'empty_chest'|'disposal',
+     *         matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal',
      *         targetCurrentQty: int,
      *         maxFitQty: int,
      *         defaultTransferQty: int,
@@ -142,7 +142,7 @@ final class PutawaySuggestionService
             }
         }
 
-        // Komplett leere bevorzugte Standardkisten einmalig sortieren (größte Kapazität zuerst)
+        // Komplett leere bevorzugte Standardkisten einmalig nach Standort & Name (Natural Sort) sortieren
         $emptyPreferredChests = [];
         foreach ($preferredChests as $chest) {
             if ($chest->usedSlots === 0 && $chest->totalUnits === 0 && $chest->freeSlots() > 0) {
@@ -152,7 +152,7 @@ final class PutawaySuggestionService
         usort(
             $emptyPreferredChests,
             static fn (Chest $a, Chest $b): int =>
-                ($b->slotCapacity <=> $a->slotCapacity)
+                strnatcasecmp($a->location ?? "\xFF", $b->location ?? "\xFF")
                 ?: strnatcasecmp($a->name, $b->name)
         );
 
@@ -230,6 +230,77 @@ final class PutawaySuggestionService
                         maxFitQty: $cand['maxFit'],
                         defaultTransferQty: $take
                     );
+                }
+
+                // Prio 1b: Geschwisterkisten derselben Namensgruppe (z. B. "Material 1-1..6-4"), auch wenn leer
+                if ($remainingRegular > 0 && $regularCount < self::MAX_REGULAR_SUGGESTIONS) {
+                    /** @var array<string, true> $siblingGroupKeys */
+                    $siblingGroupKeys = [];
+                    foreach (array_keys($itemStockInChest[$itemId] ?? []) as $existingChestId) {
+                        $existingChest = $otherChests[$existingChestId] ?? null;
+                        if ($existingChest === null || !$existingChest->storageType->isPreferredPutawayTarget()) {
+                            continue;
+                        }
+                        $prefix = $this->extractGroupPrefix($existingChest->name);
+                        if ($prefix !== '') {
+                            $locKey = mb_strtolower($existingChest->location ?? '', 'UTF-8');
+                            $siblingGroupKeys[$locKey . '|' . $prefix] = true;
+                        }
+                    }
+
+                    if ($siblingGroupKeys !== []) {
+                        $prio1b = [];
+                        foreach ($preferredChests as $candidateChest) {
+                            if (isset($usedChestIds[$candidateChest->id])) {
+                                continue;
+                            }
+
+                            $candPrefix = $this->extractGroupPrefix($candidateChest->name);
+                            $candLocKey = mb_strtolower($candidateChest->location ?? '', 'UTF-8');
+                            if (!isset($siblingGroupKeys[$candLocKey . '|' . $candPrefix])) {
+                                continue;
+                            }
+
+                            $targetQty = $itemStockInChest[$itemId][$candidateChest->id] ?? 0;
+                            $maxFit = $this->calculateMaxFitQty($candidateChest, $targetQty, $stackSize);
+                            if ($maxFit <= 0) {
+                                continue;
+                            }
+
+                            $prio1b[] = [
+                                'chest'     => $candidateChest,
+                                'targetQty' => $targetQty,
+                                'maxFit'    => $maxFit,
+                                'isEmpty'   => ($candidateChest->usedSlots === 0 && $candidateChest->totalUnits === 0) ? 0 : 1,
+                            ];
+                        }
+
+                        usort(
+                            $prio1b,
+                            static fn (array $a, array $b): int =>
+                                ($a['isEmpty'] <=> $b['isEmpty'])
+                                ?: strnatcasecmp($a['chest']->name, $b['chest']->name)
+                        );
+
+                        foreach ($prio1b as $cand) {
+                            if ($remainingRegular <= 0 || $regularCount >= self::MAX_REGULAR_SUGGESTIONS) {
+                                break;
+                            }
+                            $chest = $cand['chest'];
+                            $take = min($remainingRegular, $cand['maxFit']);
+                            $remainingRegular -= $take;
+                            $usedChestIds[$chest->id] = true;
+                            $regularCount++;
+
+                            $suggestions[] = $this->buildSuggestionRow(
+                                chest: $chest,
+                                matchType: 'same_group',
+                                targetCurrentQty: $cand['targetQty'],
+                                maxFitQty: $cand['maxFit'],
+                                defaultTransferQty: $take
+                            );
+                        }
+                    }
                 }
 
                 // Prio 2: Bevorzugte Kisten mit gleicher Kategorie und maxFitQty > 0
@@ -423,14 +494,24 @@ final class PutawaySuggestionService
     }
 
     /**
-     * @param 'same_item'|'same_category'|'empty_chest'|'disposal' $matchType
+     * Extrahiert den gemeinsamen Gruppennamen aus Lagerplatznamen (z. B. "Material 3-2" -> "material").
+     */
+    private function extractGroupPrefix(string $chestName): string
+    {
+        $stripped = preg_replace('/[\s\-_]+\d+(?:[\-.\s]\d+)*$/u', '', trim($chestName)) ?? '';
+
+        return mb_strtolower(trim($stripped), 'UTF-8');
+    }
+
+    /**
+     * @param 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal' $matchType
      * @return array{
      *     chestId: int,
      *     chestName: string,
      *     chestLocation: ?string,
      *     storageTypeLabel: string,
      *     storageTypeBadge: string,
-     *     matchType: 'same_item'|'same_category'|'empty_chest'|'disposal',
+     *     matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal',
      *     targetCurrentQty: int,
      *     maxFitQty: int,
      *     defaultTransferQty: int,

@@ -882,6 +882,71 @@ final class InventoryController
             if ($isDoneView) {
                 $putawayItems = $existingStockItems;
                 $putawayPlans = $this->putawayService->suggestForChest($currentChest->id, $putawayItems);
+
+                $categoryOrder = static fn (string $cat): int => match ($cat) {
+                    'NAHRUNG'      => 10,
+                    'ZUTAT'        => 12,
+                    'MET'          => 14,
+                    'SAMEN'        => 16,
+                    'ROHSTOFF'     => 20,
+                    'ERZ_METALL'   => 22,
+                    'MONSTER_DROP' => 24,
+                    'TROPHAEEN'    => 26,
+                    'AUSRUESTUNG'  => 28,
+                    default        => 30,
+                };
+
+                usort(
+                    $putawayItems,
+                    function (array $a, array $b) use ($putawayPlans, $categoryOrder): int {
+                        $sugsA = $putawayPlans[$a['itemId']]['suggestions'] ?? [];
+                        $sugsB = $putawayPlans[$b['itemId']]['suggestions'] ?? [];
+
+                        $firstA = $sugsA[0] ?? null;
+                        $firstB = $sugsB[0] ?? null;
+
+                        // Gruppe 0 = Regulärer Vorschlag, Gruppe 1 = Ohne Vorschlag, Gruppe 2 = Vernichter ganz zum Schluss
+                        $groupOf = static function (?array $first): int {
+                            if ($first === null) {
+                                return 1;
+                            }
+
+                            return $first['matchType'] === 'disposal' ? 2 : 0;
+                        };
+
+                        $groupA = $groupOf($firstA);
+                        $groupB = $groupOf($firstB);
+
+                        if ($groupA !== $groupB) {
+                            return $groupA <=> $groupB;
+                        }
+
+                        // Gruppe 0 (Regulär): Ziel-Standort -> Ziel-Kistenname -> Itemname
+                        if ($groupA === 0 && $firstA !== null && $firstB !== null) {
+                            $locA = $firstA['chestLocation'] ?? "\xFF";
+                            $locB = $firstB['chestLocation'] ?? "\xFF";
+
+                            return $this->smartSearch->compareNatural($locA, $locB)
+                                ?: $this->smartSearch->compareNatural($firstA['chestName'], $firstB['chestName'])
+                                ?: $this->smartSearch->compareNatural($a['itemName'], $b['itemName']);
+                        }
+
+                        // Gruppe 1 (Ohne Vorschlag): Thematische Kategorie-Reihenfolge -> Itemname
+                        if ($groupA === 1) {
+                            return ($categoryOrder($a['itemCategory']) <=> $categoryOrder($b['itemCategory']))
+                                ?: $this->smartSearch->compareNatural($a['categoryLabel'], $b['categoryLabel'])
+                                ?: $this->smartSearch->compareNatural($a['itemName'], $b['itemName']);
+                        }
+
+                        // Gruppe 2 (Vernichter ganz am Schluss): Vernichter-Kistenname -> Itemname
+                        if ($firstA !== null && $firstB !== null) {
+                            return $this->smartSearch->compareNatural($firstA['chestName'], $firstB['chestName'])
+                                ?: $this->smartSearch->compareNatural($a['itemName'], $b['itemName']);
+                        }
+
+                        return $this->smartSearch->compareNatural($a['itemName'], $b['itemName']);
+                    }
+                );
             }
         }
 
