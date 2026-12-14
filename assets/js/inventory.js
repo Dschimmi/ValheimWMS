@@ -958,6 +958,23 @@
         });
     }
 
+    /**
+     * Fängt das Absenden von Formularen mit `data-confirm` per Sicherheitsabfrage ab (100 % CSP-konform).
+     */
+    function initConfirmForms() {
+        document.addEventListener('submit', (event) => {
+            const form = event.target;
+            if (!(form instanceof HTMLFormElement)) {
+                return;
+            }
+
+            const message = form.dataset.confirm;
+            if (message && !window.confirm(message)) {
+                event.preventDefault();
+            }
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         initBookingStockLookup();
         initInventoryChestPicker();
@@ -965,5 +982,6 @@
         initRapidInventory();
         initPutawayForms();
         initRapidCorrectForms();
+        initConfirmForms();
     });
 })();

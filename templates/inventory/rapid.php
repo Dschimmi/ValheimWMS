@@ -61,6 +61,7 @@ declare(strict_types=1);
  *         freeSlots: int
  *     }>
  * }> $putawayPlans
+ * @var list<int> $skippedItemIds
  * @var array<string, string> $errors
  */
 
@@ -92,6 +93,20 @@ $buildRapidUrl = static function (array $overrides = []) use ($view, $scope, $lo
 };
 
 $queueTotal = count($queue);
+$skipCsv = implode(',', $skippedItemIds);
+
+$buildSkipUrl = static function (int $targetItemId) use ($buildRapidUrl, $skippedItemIds): string {
+    $nextSkipped = array_values(array_filter(
+        $skippedItemIds,
+        static fn (int $id): bool => $id !== $targetItemId
+    ));
+    $nextSkipped[] = $targetItemId;
+
+    return $buildRapidUrl([
+        'done' => 1,
+        'skip' => implode(',', $nextSkipped),
+    ]);
+};
 ?>
 
 <section class="page-header" aria-labelledby="rapid-inv-heading">
@@ -616,6 +631,9 @@ $queueTotal = count($queue);
                                     </div>
 
                                     <div class="row-actions">
+                                        <?php if (in_array($itemId, $skippedItemIds, true)): ?>
+                                            <span class="badge badge--neutral">Übersprungen</span>
+                                        <?php endif; ?>
                                         <button
                                             type="button"
                                             class="btn btn--secondary btn--sm"
@@ -623,8 +641,34 @@ $queueTotal = count($queue);
                                             aria-controls="rapid-correct-form-<?= $view->e($itemId) ?>"
                                             data-rapid-correct-toggle
                                         >
-                                            Korrigieren / Tauschen
+                                            Bearbeiten
                                         </button>
+                                        <a
+                                            class="btn btn--secondary btn--sm"
+                                            href="<?= $view->e($buildSkipUrl($itemId)) ?>"
+                                        >
+                                            Überspringen
+                                        </a>
+                                        <form
+                                            class="inline-form"
+                                            method="post"
+                                            action="<?= $view->e($view->url('/inventory/rapid/correct')) ?>"
+                                            data-confirm="Einlagerung für „<?= $view->e($pItem['itemName']) ?>“ wirklich verwerfen (Bestand in „<?= $view->e($currentChest->name) ?>“ auf 0 setzen)?"
+                                        >
+                                            <input type="hidden" name="_csrf_token" value="<?= $view->e($csrfToken) ?>">
+                                            <input type="hidden" name="scope" value="<?= $view->e($scope) ?>">
+                                            <input type="hidden" name="location" value="<?= $view->e($location) ?>">
+                                            <input type="hidden" name="step" value="<?= $view->e($step) ?>">
+                                            <input type="hidden" name="skip" value="<?= $view->e($skipCsv) ?>">
+                                            <input type="hidden" name="chest_id" value="<?= $view->e($currentChest->id) ?>">
+                                            <input type="hidden" name="old_item_id" value="<?= $view->e($itemId) ?>">
+                                            <input type="hidden" name="new_item_id" value="<?= $view->e($itemId) ?>">
+                                            <input type="hidden" name="new_qty" value="0">
+                                            <input type="hidden" name="reason" value="discard">
+                                            <button type="submit" class="btn btn--danger btn--sm">
+                                                Verwerfen
+                                            </button>
+                                        </form>
                                     </div>
                                 </div>
 
@@ -641,6 +685,7 @@ $queueTotal = count($queue);
                                     <input type="hidden" name="scope" value="<?= $view->e($scope) ?>">
                                     <input type="hidden" name="location" value="<?= $view->e($location) ?>">
                                     <input type="hidden" name="step" value="<?= $view->e($step) ?>">
+                                    <input type="hidden" name="skip" value="<?= $view->e($skipCsv) ?>">
                                     <input type="hidden" name="chest_id" value="<?= $view->e($currentChest->id) ?>">
                                     <input type="hidden" name="old_item_id" value="<?= $view->e($itemId) ?>">
 
@@ -754,6 +799,7 @@ $queueTotal = count($queue);
                                                 <input type="hidden" name="scope" value="<?= $view->e($scope) ?>">
                                                 <input type="hidden" name="location" value="<?= $view->e($location) ?>">
                                                 <input type="hidden" name="step" value="<?= $view->e($step) ?>">
+                                                <input type="hidden" name="skip" value="<?= $view->e($skipCsv) ?>">
                                                 <input type="hidden" name="from_chest_id" value="<?= $view->e($currentChest->id) ?>">
                                                 <input type="hidden" name="to_chest_id" value="<?= $view->e($sug['chestId']) ?>">
                                                 <input type="hidden" name="item_id" value="<?= $view->e($itemId) ?>">
@@ -856,6 +902,7 @@ $queueTotal = count($queue);
                                     <input type="hidden" name="scope" value="<?= $view->e($scope) ?>">
                                     <input type="hidden" name="location" value="<?= $view->e($location) ?>">
                                     <input type="hidden" name="step" value="<?= $view->e($step) ?>">
+                                    <input type="hidden" name="skip" value="<?= $view->e($skipCsv) ?>">
                                     <input type="hidden" name="from_chest_id" value="<?= $view->e($currentChest->id) ?>">
                                     <input type="hidden" name="item_id" value="<?= $view->e($itemId) ?>">
 

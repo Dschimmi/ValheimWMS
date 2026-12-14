@@ -268,6 +268,7 @@ final class InventoryController
         $stepRaw = isset($_GET['step']) && is_string($_GET['step']) ? trim($_GET['step']) : '0';
         $step = ctype_digit($stepRaw) ? (int) $stepRaw : 0;
         $isDoneView = ((string) ($_GET['done'] ?? '0')) === '1';
+        $skippedItemIds = $this->parseSkippedItemIds($_GET['skip'] ?? null);
 
         $errors = [];
         $queue = [];
@@ -296,7 +297,8 @@ final class InventoryController
             zeroMissing: false,
             referenceNote: '',
             errors: $errors,
-            statusCode: 200
+            statusCode: 200,
+            skippedItemIds: $skippedItemIds
         );
     }
 
@@ -523,12 +525,14 @@ final class InventoryController
         $step = ctype_digit($stepRaw) ? (int) $stepRaw : 0;
 
         $fromChestId = $this->parsePositiveInt($_POST['from_chest_id'] ?? null);
+        $skippedItemIds = $this->parseSkippedItemIds($_POST['skip'] ?? null);
         $returnPath = $this->buildRapidReturnPath(
             $scope !== '' ? $scope : 'chest',
             $location,
             $fromChestId !== null ? (string) $fromChestId : '',
             $step,
-            true
+            true,
+            $skippedItemIds
         );
 
         $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
@@ -651,12 +655,15 @@ final class InventoryController
         $step = ctype_digit($stepRaw) ? (int) $stepRaw : 0;
 
         $chestId = $this->parsePositiveInt($_POST['chest_id'] ?? null);
+        $skippedItemIds = $this->parseSkippedItemIds($_POST['skip'] ?? null);
+        $reason = strtolower(trim((string) ($_POST['reason'] ?? '')));
         $returnPath = $this->buildRapidReturnPath(
             $scope !== '' ? $scope : 'chest',
             $location,
             $chestId !== null ? (string) $chestId : '',
             $step,
-            true
+            true,
+            $skippedItemIds
         );
 
         $token = isset($_POST['_csrf_token']) && is_string($_POST['_csrf_token'])
@@ -701,12 +708,17 @@ final class InventoryController
             $newItemId = $resolvedNew->id;
         }
 
+        $customNote = ($reason === 'discard' && (int) $rawNewQty === 0)
+            ? 'Einlagerung verworfen'
+            : null;
+
         try {
             $res = $this->inventoryService->replaceOrAdjustRapidItem(
                 chestId: $chestId,
                 oldItemId: $oldItemId,
                 newItemId: $newItemId,
-                newQuantity: (int) $rawNewQty
+                newQuantity: (int) $rawNewQty,
+                referenceNote: $customNote
             );
         } catch (DomainException $e) {
             $this->session->setFlash('error', $e->getMessage());
@@ -724,8 +736,10 @@ final class InventoryController
                 number_format($res['finalNewQty'], 0, ',', '.')
             );
         } elseif ($res['finalNewQty'] === 0) {
+            $prefix = $reason === 'discard' ? 'Einlagerung verworfen' : 'Position entfernt';
             $message = sprintf(
-                'Position entfernt (Beleg #%d): „%s“ in „%s“ auf 0 gesetzt.',
+                '%s (Beleg #%d): „%s“ in „%s“ auf 0 gesetzt.',
+                $prefix,
                 $res['bookingId'],
                 $res['oldItemName'],
                 $res['chestName']
@@ -849,7 +863,8 @@ final class InventoryController
         bool $zeroMissing,
         string $referenceNote,
         array $errors,
-        int $statusCode
+        int $statusCode,
+        array $skippedItemIds = []
     ): void {
         $queueCount = count($queue);
         $safeStep = $queueCount > 0 ? max(0, min($queueCount - 1, $step)) : 0;
@@ -898,7 +913,20 @@ final class InventoryController
 
                 usort(
                     $putawayItems,
-                    function (array $a, array $b) use ($putawayPlans, $categoryOrder): int {
+                    function (array $a, array $b) use ($putawayPlans, $categoryOrder, $skippedItemIds): int {
+                        // Übersprungene Karten immer ans Ende der Liste (in Überspring-Reihenfolge)
+                        $skipPosA = array_search($a['itemId'], $skippedItemIds, true);
+                        $skipPosB = array_search($b['itemId'], $skippedItemIds, true);
+                        $isSkippedA = $skipPosA !== false;
+                        $isSkippedB = $skipPosB !== false;
+
+                        if ($isSkippedA !== $isSkippedB) {
+                            return $isSkippedA ? 1 : -1;
+                        }
+                        if ($isSkippedA && $isSkippedB) {
+                            return $skipPosA <=> $skipPosB;
+                        }
+
                         $sugsA = $putawayPlans[$a['itemId']]['suggestions'] ?? [];
                         $sugsB = $putawayPlans[$b['itemId']]['suggestions'] ?? [];
 
@@ -978,6 +1006,7 @@ final class InventoryController
             'referenceNote'      => $referenceNote,
             'putawayItems'       => $putawayItems,
             'putawayPlans'       => $putawayPlans,
+            'skippedItemIds'     => $skippedItemIds,
             'errors'             => $errors,
         ], $statusCode);
     }
@@ -992,12 +1021,16 @@ final class InventoryController
         };
     }
 
+    /**
+     * @param list<int> $skippedItemIds
+     */
     private function buildRapidReturnPath(
         string $scope,
         string $location,
         string $chestId,
         int $step,
-        bool $done
+        bool $done,
+        array $skippedItemIds = []
     ): string {
         $params = [];
         if ($scope !== '') {
@@ -1015,8 +1048,38 @@ final class InventoryController
         if ($done) {
             $params['done'] = 1;
         }
+        if ($skippedItemIds !== []) {
+            $params['skip'] = implode(',', $skippedItemIds);
+        }
 
         return $params === [] ? '/inventory/rapid' : '/inventory/rapid?' . http_build_query($params);
+    }
+
+    /**
+     * Parst eine Komma-getrennte Liste übersprungener Item-IDs unter Erhalt der Reihenfolge.
+     *
+     * @return list<int>
+     */
+    private function parseSkippedItemIds(mixed $raw): array
+    {
+        if (!is_scalar($raw)) {
+            return [];
+        }
+
+        $str = trim((string) $raw);
+        if ($str === '') {
+            return [];
+        }
+
+        $ids = [];
+        foreach (explode(',', $str) as $part) {
+            $id = $this->parsePositiveInt($part);
+            if ($id !== null && !in_array($id, $ids, true)) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
     }
 
     /**
