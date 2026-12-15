@@ -27,6 +27,7 @@ final class StorageTypeRegistry
                 new DisposalStorageType(),
                 new LockedStorageType(),
                 new InboundStorageType(),
+                new ReserveStorageType(),
             ];
 
             $map = [];
@@ -145,5 +146,22 @@ final class StorageTypeRegistry
         }
 
         return $ids;
+    }
+
+    /**
+     * Liefert dynamisch alle Lagerplatz-Typen, für die eigene Min-/Max-Grenzen gepflegt werden können.
+     *
+     * @return list<AbstractStorageType>
+     */
+    public static function limitConfigurableTypes(): array
+    {
+        $types = [];
+        foreach (self::all() as $type) {
+            if ($type->supportsStockLimits()) {
+                $types[] = $type;
+            }
+        }
+
+        return $types;
     }
 }

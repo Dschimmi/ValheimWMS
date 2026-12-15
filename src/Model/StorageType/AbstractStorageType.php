@@ -58,6 +58,22 @@ abstract class AbstractStorageType
     abstract public function isAvailableForRecipes(): bool;
 
     /**
+     * Dient dieser Lagerplatz als sekundäres Nachschub- / Reservelager (nach Standardlager, vor Vernichter)?
+     */
+    public function isReserveTarget(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Können für diesen Lagerplatz-Typ eigene Min-/Max-Bestandsgrenzen (`item_storage_limits`) gepflegt werden?
+     */
+    public function supportsStockLimits(): bool
+    {
+        return false;
+    }
+
+    /**
      * Prüft, ob es sich um den regulären Standard-Lagerplatz (`storage_type = 0`) handelt.
      */
     final public function isStandard(): bool

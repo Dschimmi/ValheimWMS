@@ -15,10 +15,12 @@ declare(strict_types=1);
  *     stack_size: string,
  *     min_stock: string,
  *     max_stock: string,
+ *     storage_limits: array<int, array{min_stock: string, max_stock: string}>,
  *     notes: string
  * } $formData
  * @var array<string, string> $errors
  * @var array<string, string> $categoryOptions
+ * @var list<\ValheimWms\Model\StorageType\AbstractStorageType> $limitStorageTypes
  */
 
 $actionUrl = ($isEdit && $item !== null)
@@ -140,57 +142,78 @@ $subtitle = ($isEdit && $item !== null)
             </div>
         </div>
 
-        <div class="form-grid form-section-gap">
-            <div class="form-group">
-                <label class="form-label" for="item-min-stock">Mindestbestand (optional)</label>
-                <input
-                    id="item-min-stock"
-                    name="min_stock"
-                    type="number"
-                    min="0"
-                    max="1000000000"
-                    step="1"
-                    class="form-control<?= isset($errors['min_stock']) ? ' is-invalid' : '' ?>"
-                    value="<?= $view->e($formData['min_stock']) ?>"
-                    placeholder="Optional (z. B. 50)"
-                    aria-invalid="<?= isset($errors['min_stock']) ? 'true' : 'false' ?>"
-                    aria-describedby="<?= isset($errors['min_stock']) ? 'error-item-min-stock' : 'help-item-min-stock' ?>"
-                >
-                <?php if (isset($errors['min_stock'])): ?>
-                    <p id="error-item-min-stock" class="field-error" role="alert">
-                        <?= $view->e($errors['min_stock']) ?>
-                    </p>
-                <?php else: ?>
-                    <span id="help-item-min-stock" class="form-help">
-                        Nachschub-Warnung, sobald der reguläre Bestand (Standardlager) darunter fällt.
-                    </span>
-                <?php endif; ?>
-            </div>
-
-            <div class="form-group">
-                <label class="form-label" for="item-max-stock">Maximalbestand (optional)</label>
-                <input
-                    id="item-max-stock"
-                    name="max_stock"
-                    type="number"
-                    min="0"
-                    max="1000000000"
-                    step="1"
-                    class="form-control<?= isset($errors['max_stock']) ? ' is-invalid' : '' ?>"
-                    value="<?= $view->e($formData['max_stock']) ?>"
-                    placeholder="Optional (z. B. 500)"
-                    aria-invalid="<?= isset($errors['max_stock']) ? 'true' : 'false' ?>"
-                    aria-describedby="<?= isset($errors['max_stock']) ? 'error-item-max-stock' : 'help-item-max-stock' ?>"
-                >
-                <?php if (isset($errors['max_stock'])): ?>
-                    <p id="error-item-max-stock" class="field-error" role="alert">
-                        <?= $view->e($errors['max_stock']) ?>
-                    </p>
-                <?php else: ?>
-                    <span id="help-item-max-stock" class="form-help">
-                        Leer = unbegrenzt. Überschüsse beim Einlagern werden automatisch in den Vernichter geleitet.
-                    </span>
-                <?php endif; ?>
+        <div class="inventory-add-box form-section-gap">
+            <h2 class="inventory-add-box__title">Bestandsgrenzen nach Lagerplatz-Typ (optional)</h2>
+            <p class="form-help">
+                Leer = unbegrenzt. Automatische Einlagerungsvorschläge befüllen zuerst das Standardlager bis Max,
+                danach das Nachschublager bis Max und leiten erst weiteren Überschuss an den Vernichter.
+            </p>
+            <div class="table-wrap form-section-gap--xs">
+                <table class="data-table data-table--compact">
+                    <thead>
+                        <tr>
+                            <th scope="col">Lagerplatz-Typ</th>
+                            <th scope="col" class="text-right">Mindestbestand</th>
+                            <th scope="col" class="text-right">Maximalbestand</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($limitStorageTypes as $st): ?>
+                            <?php
+                            $stId = $st->id();
+                            $pair = $formData['storage_limits'][$stId] ?? ['min_stock' => '', 'max_stock' => ''];
+                            $minErrKey = 'min_stock_' . $stId;
+                            $maxErrKey = 'max_stock_' . $stId;
+                            ?>
+                            <tr>
+                                <td>
+                                    <strong><?= $view->e($st->label()) ?></strong>
+                                    <div class="table-cell-sub text-muted">
+                                        <?= $view->e($st->isStandard()
+                                            ? 'Hauptlager / normale Lagerplätze'
+                                            : 'Puffer- &amp; Reservekisten (z. B. Acker 4)') ?>
+                                    </div>
+                                </td>
+                                <td class="text-right">
+                                    <input
+                                        id="item-min-stock-<?= $view->e($stId) ?>"
+                                        name="storage_limits[<?= $view->e($stId) ?>][min_stock]"
+                                        type="number"
+                                        min="0"
+                                        max="1000000000"
+                                        step="1"
+                                        class="form-control form-control--compact inventory-qty-input<?= isset($errors[$minErrKey]) ? ' is-invalid' : '' ?>"
+                                        value="<?= $view->e($pair['min_stock']) ?>"
+                                        placeholder="Optional"
+                                        aria-label="Mindestbestand <?= $view->e($st->label()) ?>"
+                                        aria-invalid="<?= isset($errors[$minErrKey]) ? 'true' : 'false' ?>"
+                                    >
+                                    <?php if (isset($errors[$minErrKey])): ?>
+                                        <p class="field-error" role="alert"><?= $view->e($errors[$minErrKey]) ?></p>
+                                    <?php endif; ?>
+                                </td>
+                                <td class="text-right">
+                                    <input
+                                        id="item-max-stock-<?= $view->e($stId) ?>"
+                                        name="storage_limits[<?= $view->e($stId) ?>][max_stock]"
+                                        type="number"
+                                        min="0"
+                                        max="1000000000"
+                                        step="1"
+                                        class="form-control form-control--compact inventory-qty-input<?= isset($errors[$maxErrKey]) ? ' is-invalid' : '' ?>"
+                                        value="<?= $view->e($pair['max_stock']) ?>"
+                                        placeholder="Optional"
+                                        aria-label="Maximalbestand <?= $view->e($st->label()) ?>"
+                                        aria-invalid="<?= isset($errors[$maxErrKey]) ? 'true' : 'false' ?>"
+                                    >
+                                    <?php if (isset($errors[$maxErrKey])): ?>
+                                        <p class="field-error" role="alert"><?= $view->e($errors[$maxErrKey]) ?></p>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
             </div>
         </div>
 

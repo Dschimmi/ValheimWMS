@@ -7,6 +7,7 @@ namespace ValheimWms\Repository;
 use ValheimWms\Core\Database;
 use ValheimWms\Model\Item;
 use ValheimWms\Model\ItemCategory;
+use ValheimWms\Model\StorageType\StandardStorageType;
 use ValheimWms\Model\StorageType\StorageTypeRegistry;
 
 /**
@@ -83,7 +84,9 @@ final class ItemRepository
             return null;
         }
 
-        $item = Item::fromRow($row);
+        $item = Item::fromRow($row)->withStorageLimits(
+            $this->findStorageLimitsByItemId((int) $row['id'])
+        );
 
         if (!$withLocations || $item->totalQty <= 0) {
             return $item;
@@ -126,7 +129,9 @@ final class ItemRepository
     }
 
     /**
-     * Legt ein neues Item an und gibt dessen neue ID zurück.
+     * Legt ein neues Item an (inklusive typbasierter Bestandsgrenzen) und gibt dessen neue ID zurück.
+     *
+     * @param array<int, array{minStock: ?int, maxStock: ?int}>|null $storageLimits
      */
     public function create(
         string $name,
@@ -134,29 +139,48 @@ final class ItemRepository
         int $stackSize,
         ?string $notes,
         ?int $minStock = null,
-        ?int $maxStock = null
+        ?int $maxStock = null,
+        ?array $storageLimits = null
     ): int {
-        $this->db->execute(
-            'INSERT INTO `items` (`name`, `category`, `stack_size`, `min_stock`, `max_stock`, `notes`, `is_active`)
-             VALUES (:name, :category, :stack_size, :min_stock, :max_stock, :notes, 1)',
-            [
-                'name'       => trim($name),
-                'category'   => $category->value,
-                'stack_size' => max(1, $stackSize),
-                'min_stock'  => $minStock !== null ? max(0, $minStock) : null,
-                'max_stock'  => $maxStock !== null ? max(0, $maxStock) : null,
-                'notes'      => $this->normalizeOptionalString($notes),
-            ]
+        $effectiveLimits = $this->normalizeLimitsForSave($minStock, $maxStock, $storageLimits);
+        $stdMin = $effectiveLimits[StandardStorageType::ID]['minStock'] ?? null;
+        $stdMax = $effectiveLimits[StandardStorageType::ID]['maxStock'] ?? null;
+
+        /** @var int $newId */
+        $newId = $this->db->transaction(
+            function () use ($name, $category, $stackSize, $notes, $stdMin, $stdMax, $effectiveLimits): int {
+                $this->db->execute(
+                    'INSERT INTO `items` (`name`, `category`, `stack_size`, `min_stock`, `max_stock`, `notes`, `is_active`)
+                     VALUES (:name, :category, :stack_size, :min_stock, :max_stock, :notes, 1)',
+                    [
+                        'name'       => trim($name),
+                        'category'   => $category->value,
+                        'stack_size' => max(1, $stackSize),
+                        'min_stock'  => $stdMin,
+                        'max_stock'  => $stdMax,
+                        'notes'      => $this->normalizeOptionalString($notes),
+                    ]
+                );
+
+                $createdId = $this->db->lastInsertId();
+                if ($effectiveLimits !== []) {
+                    $this->replaceStorageLimits($createdId, $effectiveLimits);
+                }
+
+                return $createdId;
+            }
         );
 
-        return $this->db->lastInsertId();
+        return $newId;
     }
 
     /**
      * Aktualisiert die Stammdaten eines bestehenden Items.
      *
-     * Bei `$updateStockLimits = false` (z. B. Online-Importer) bleiben gepflegte
-     * `min_stock`-/`max_stock`-Grenzen unangetastet.
+     * Bei `$updateStockLimits = false` (z. B. Online-Importer) bleiben sowohl `items.min_stock/max_stock`
+     * als auch sämtliche Einträge in `item_storage_limits` unangetastet.
+     *
+     * @param array<int, array{minStock: ?int, maxStock: ?int}>|null $storageLimits
      */
     public function update(
         int $id,
@@ -166,27 +190,38 @@ final class ItemRepository
         ?string $notes,
         ?int $minStock = null,
         ?int $maxStock = null,
-        bool $updateStockLimits = false
+        bool $updateStockLimits = false,
+        ?array $storageLimits = null
     ): void {
         if ($updateStockLimits) {
-            $this->db->execute(
-                'UPDATE `items`
-                 SET `name`       = :name,
-                     `category`   = :category,
-                     `stack_size` = :stack_size,
-                     `min_stock`  = :min_stock,
-                     `max_stock`  = :max_stock,
-                     `notes`      = :notes
-                 WHERE `id` = :id',
-                [
-                    'id'         => $id,
-                    'name'       => trim($name),
-                    'category'   => $category->value,
-                    'stack_size' => max(1, $stackSize),
-                    'min_stock'  => $minStock !== null ? max(0, $minStock) : null,
-                    'max_stock'  => $maxStock !== null ? max(0, $maxStock) : null,
-                    'notes'      => $this->normalizeOptionalString($notes),
-                ]
+            $effectiveLimits = $this->normalizeLimitsForSave($minStock, $maxStock, $storageLimits);
+            $stdMin = $effectiveLimits[StandardStorageType::ID]['minStock'] ?? null;
+            $stdMax = $effectiveLimits[StandardStorageType::ID]['maxStock'] ?? null;
+
+            $this->db->transaction(
+                function () use ($id, $name, $category, $stackSize, $notes, $stdMin, $stdMax, $effectiveLimits): void {
+                    $this->db->execute(
+                        'UPDATE `items`
+                         SET `name`       = :name,
+                             `category`   = :category,
+                             `stack_size` = :stack_size,
+                             `min_stock`  = :min_stock,
+                             `max_stock`  = :max_stock,
+                             `notes`      = :notes
+                         WHERE `id` = :id',
+                        [
+                            'id'         => $id,
+                            'name'       => trim($name),
+                            'category'   => $category->value,
+                            'stack_size' => max(1, $stackSize),
+                            'min_stock'  => $stdMin,
+                            'max_stock'  => $stdMax,
+                            'notes'      => $this->normalizeOptionalString($notes),
+                        ]
+                    );
+
+                    $this->replaceStorageLimits($id, $effectiveLimits);
+                }
             );
             return;
         }
@@ -206,6 +241,94 @@ final class ItemRepository
                 'notes'      => $this->normalizeOptionalString($notes),
             ]
         );
+    }
+
+    /**
+     * Lädt alle gepflegten typbasierten Bestandsgrenzen für ein einzelnes Item.
+     *
+     * @return array<int, array{minStock: ?int, maxStock: ?int}>
+     */
+    public function findStorageLimitsByItemId(int $itemId): array
+    {
+        $rows = $this->db->fetchAll(
+            'SELECT `storage_type`, `min_stock`, `max_stock`
+             FROM `item_storage_limits`
+             WHERE `item_id` = :item_id
+             ORDER BY `storage_type` ASC',
+            ['item_id' => $itemId]
+        );
+
+        $limits = [];
+        foreach ($rows as $row) {
+            $typeId = (int) $row['storage_type'];
+            $limits[$typeId] = [
+                'minStock' => $row['min_stock'] !== null ? max(0, (int) $row['min_stock']) : null,
+                'maxStock' => $row['max_stock'] !== null ? max(0, (int) $row['max_stock']) : null,
+            ];
+        }
+
+        return $limits;
+    }
+
+    /**
+     * Normalisiert Grenzwerte für Standard- und Nachschublager konsistent für `items` + `item_storage_limits`.
+     *
+     * @param array<int, array{minStock: ?int, maxStock: ?int}>|null $storageLimits
+     * @return array<int, array{minStock: ?int, maxStock: ?int}>
+     */
+    private function normalizeLimitsForSave(?int $minStock, ?int $maxStock, ?array $storageLimits): array
+    {
+        $normalized = [];
+
+        if ($storageLimits !== null) {
+            foreach ($storageLimits as $typeId => $pair) {
+                $min = $pair['minStock'] !== null ? max(0, $pair['minStock']) : null;
+                $max = $pair['maxStock'] !== null ? max(0, $pair['maxStock']) : null;
+                if ($min !== null || $max !== null) {
+                    $normalized[(int) $typeId] = [
+                        'minStock' => $min,
+                        'maxStock' => $max,
+                    ];
+                }
+            }
+        } elseif ($minStock !== null || $maxStock !== null) {
+            $normalized[StandardStorageType::ID] = [
+                'minStock' => $minStock !== null ? max(0, $minStock) : null,
+                'maxStock' => $maxStock !== null ? max(0, $maxStock) : null,
+            ];
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Ersetzt alle Einträge in `item_storage_limits` für ein Item innerhalb einer aktiven Transaktion.
+     *
+     * @param array<int, array{minStock: ?int, maxStock: ?int}> $limits
+     */
+    private function replaceStorageLimits(int $itemId, array $limits): void
+    {
+        $this->db->execute(
+            'DELETE FROM `item_storage_limits` WHERE `item_id` = :item_id',
+            ['item_id' => $itemId]
+        );
+
+        foreach ($limits as $typeId => $pair) {
+            if ($pair['minStock'] === null && $pair['maxStock'] === null) {
+                continue;
+            }
+
+            $this->db->execute(
+                'INSERT INTO `item_storage_limits` (`item_id`, `storage_type`, `min_stock`, `max_stock`)
+                 VALUES (:item_id, :storage_type, :min_stock, :max_stock)',
+                [
+                    'item_id'      => $itemId,
+                    'storage_type' => $typeId,
+                    'min_stock'    => $pair['minStock'],
+                    'max_stock'    => $pair['maxStock'],
+                ]
+            );
+        }
     }
 
     /**

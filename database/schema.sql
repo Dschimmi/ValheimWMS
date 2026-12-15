@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS `chests` (
     `location` VARCHAR(100) DEFAULT NULL COMMENT 'Standort / Raum / Sektor',
     `chest_type` ENUM('HOLZ', 'PERSOENLICH', 'VERSTAERKT', 'SCHWARZMETALL', 'SONSTIGE')
         NOT NULL DEFAULT 'HOLZ',
-    `storage_type` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0=Standard, 1=Vernichter, 2=Sperrlager, 3=Wareneingang',
+    `storage_type` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0=Standard, 1=Vernichter, 2=Sperrlager, 3=Wareneingang, 4=Nachschublager',
     `chest_count` SMALLINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Anzahl physischer Kisten an diesem Lagerplatz',
     `slot_capacity` SMALLINT UNSIGNED NOT NULL DEFAULT 10 COMMENT 'Gesamt-Slotkapazitaet aller Kisten dieses Lagerplatzes',
     `notes` TEXT DEFAULT NULL,
@@ -61,6 +61,23 @@ CREATE TABLE IF NOT EXISTS `items` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_items_name` (`name`),
     KEY `idx_items_category_name` (`category`, `name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 2b. Bestandsgrenzen pro Item & Lagerplatz-Typ (ADR-0007)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `item_storage_limits` (
+    `item_id` INT UNSIGNED NOT NULL,
+    `storage_type` TINYINT UNSIGNED NOT NULL COMMENT '0=Standardlager, 4=Nachschublager',
+    `min_stock` INT UNSIGNED DEFAULT NULL,
+    `max_stock` INT UNSIGNED DEFAULT NULL,
+    `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`item_id`, `storage_type`),
+    KEY `idx_isl_storage_type` (`storage_type`),
+    CONSTRAINT `fk_isl_item`
+        FOREIGN KEY (`item_id`) REFERENCES `items` (`id`)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------

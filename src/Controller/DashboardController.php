@@ -19,16 +19,17 @@ final class DashboardController
      * @var array<string, 'BASE TABLE'|'VIEW'>
      */
     private const EXPECTED_SCHEMA = [
-        'chests'             => 'BASE TABLE',
-        'items'              => 'BASE TABLE',
-        'bookings'           => 'BASE TABLE',
-        'booking_entries'    => 'BASE TABLE',
-        'chest_stocks'       => 'BASE TABLE',
-        'crafting_stations'  => 'BASE TABLE',
-        'recipes'            => 'BASE TABLE',
-        'recipe_ingredients' => 'BASE TABLE',
-        'v_chest_stock'      => 'VIEW',
-        'v_item_total_stock' => 'VIEW',
+        'chests'              => 'BASE TABLE',
+        'items'               => 'BASE TABLE',
+        'item_storage_limits' => 'BASE TABLE',
+        'bookings'            => 'BASE TABLE',
+        'booking_entries'     => 'BASE TABLE',
+        'chest_stocks'        => 'BASE TABLE',
+        'crafting_stations'   => 'BASE TABLE',
+        'recipes'             => 'BASE TABLE',
+        'recipe_ingredients'  => 'BASE TABLE',
+        'v_chest_stock'       => 'VIEW',
+        'v_item_total_stock'  => 'VIEW',
     ];
 
     public function __construct(

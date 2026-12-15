@@ -6,22 +6,25 @@ namespace ValheimWms\Service;
 
 use ValheimWms\Core\Database;
 use ValheimWms\Model\Chest;
+use ValheimWms\Model\StorageType\ReserveStorageType;
+use ValheimWms\Model\StorageType\StandardStorageType;
 use ValheimWms\Repository\ChestRepository;
 
 /**
- * Berechnet kapazitäts-, Stack- und Policy-bewusste Einlagerungsvorschläge (Put-Away, ADR-0006).
+ * Berechnet kapazitäts-, Stack-, Limit- und Policy-bewusste Einlagerungsvorschläge (ADR-0006 & ADR-0007).
  *
- * Regeln:
- * - Volle Kisten (`maxFitQty === 0`) werden nicht vorgeschlagen.
- * - Reguläre Lagerplätze (`isPreferredPutawayTarget()`) werden bis `items.max_stock` aufgefüllt:
- *   Prio 1: gleiches Item -> Prio 2: gleiche Kategorie -> Prio 3: komplett leere Kisten.
- * - Überschüsse oberhalb von `max_stock` werden an Entsorgungslager (`isDisposalTarget()`, z. B. Vernichter)
- *   vorgeschlagen – ebenfalls strikt begrenzt auf `maxFitQty`.
- * - Verbleibende Restmengen werden explizit gemeldet (`unplacedRegularQty`, `unplacedDisposalQty`).
+ * Kaskade:
+ *  1. Standardlager (`isPreferredPutawayTarget()`, 0) bis `max_stock(0)`
+ *  2. Nachschublager (`isReserveTarget()`, 4) bis `max_stock(4)` (wenn Limit gesetzt oder Item dort vorhanden)
+ *  3. Vernichter (`isDisposalTarget()`, 1) für verbleibenden Überschuss
+ *
+ * Hinweis: `max_stock` begrenzt ausschließlich den automatischen Vorschlag (`defaultTransferQty`);
+ * manuelle Umbuchungen (inkl. alternativer Zielkisten) bleiben bis `maxFitQty` frei möglich.
  */
 final class PutawaySuggestionService
 {
     private const MAX_REGULAR_SUGGESTIONS = 5;
+    private const MAX_RESERVE_SUGGESTIONS = 3;
     private const MAX_DISPOSAL_SUGGESTIONS = 2;
 
     public function __construct(
@@ -33,7 +36,7 @@ final class PutawaySuggestionService
     /**
      * Berechnet den vollständigen Einlagerungsplan für alle übergebenen Items einer Quellkiste.
      *
-     * @param int $sourceChestId Quell-Lagerplatz (wird aus Zielvorschlägen und `regularStockBefore` ausgeschlossen)
+     * @param int $sourceChestId Quell-Lagerplatz (wird aus Zielvorschlägen & Bestandsbasis ausgeschlossen)
      * @param list<array{
      *     itemId: int,
      *     itemName: string,
@@ -45,9 +48,13 @@ final class PutawaySuggestionService
      * @return array<int, array{
      *     maxStock: ?int,
      *     regularStockBefore: int,
+     *     reserveMaxStock: ?int,
+     *     reserveStockBefore: int,
      *     regularToPlace: int,
+     *     reserveToPlace: int,
      *     disposalToPlace: int,
      *     unplacedRegularQty: int,
+     *     unplacedReserveQty: int,
      *     unplacedDisposalQty: int,
      *     suggestions: list<array{
      *         chestId: int,
@@ -55,7 +62,7 @@ final class PutawaySuggestionService
      *         chestLocation: ?string,
      *         storageTypeLabel: string,
      *         storageTypeBadge: string,
-     *         matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal',
+     *         matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'reserve'|'disposal',
      *         targetCurrentQty: int,
      *         maxFitQty: int,
      *         defaultTransferQty: int,
@@ -77,6 +84,8 @@ final class PutawaySuggestionService
         $otherChests = [];
         /** @var list<Chest> $preferredChests */
         $preferredChests = [];
+        /** @var list<Chest> $reserveChests */
+        $reserveChests = [];
         /** @var list<Chest> $disposalChests */
         $disposalChests = [];
 
@@ -89,17 +98,20 @@ final class PutawaySuggestionService
             if ($chest->storageType->isPreferredPutawayTarget()) {
                 $preferredChests[] = $chest;
             }
+            if ($chest->storageType->isReserveTarget()) {
+                $reserveChests[] = $chest;
+            }
             if ($chest->storageType->isDisposalTarget()) {
                 $disposalChests[] = $chest;
             }
         }
 
-        // 2. max_stock für alle betroffenen Items in 1 Query laden
+        // 2. Typbasierte Max-Limits für alle betroffenen Items laden
         $itemIds = [];
         foreach ($sourceItems as $src) {
             $itemIds[] = $src['itemId'];
         }
-        $maxStockByItem = $this->loadItemMaxStocks($itemIds);
+        $limitsByItem = $this->loadItemMaxLimits($itemIds);
 
         // 3. Alle positiven Bestände in anderen aktiven Kisten in 1 Query laden
         $stockRows = $this->db->fetchAll(
@@ -112,10 +124,14 @@ final class PutawaySuggestionService
 
         /** @var array<int, array<int, int>> $itemStockInChest `itemId => [chestId => stockQty]` */
         $itemStockInChest = [];
-        /** @var array<int, int> $regularStockElsewhere `itemId => sum in countsTowardStockLimits()-Kisten` */
-        $regularStockElsewhere = [];
-        /** @var array<string, array<int, int>> $categoryChestCounts `category => [chestId => positions]` */
-        $categoryChestCounts = [];
+        /** @var array<int, int> $stdStockElsewhere `itemId => sum in Standardlager (0)` */
+        $stdStockElsewhere = [];
+        /** @var array<int, int> $resStockElsewhere `itemId => sum in Nachschublager (4)` */
+        $resStockElsewhere = [];
+        /** @var array<string, array<int, int>> $prefCategoryCounts */
+        $prefCategoryCounts = [];
+        /** @var array<string, array<int, int>> $resCategoryCounts */
+        $resCategoryCounts = [];
 
         foreach ($stockRows as $row) {
             $chestId = (int) $row['chest_id'];
@@ -133,28 +149,17 @@ final class PutawaySuggestionService
 
             $itemStockInChest[$itemId][$chestId] = $qty;
 
-            if ($chest->storageType->countsTowardStockLimits()) {
-                $regularStockElsewhere[$itemId] = ($regularStockElsewhere[$itemId] ?? 0) + $qty;
-            }
-
             if ($chest->storageType->isPreferredPutawayTarget()) {
-                $categoryChestCounts[$category][$chestId] = ($categoryChestCounts[$category][$chestId] ?? 0) + 1;
+                $stdStockElsewhere[$itemId] = ($stdStockElsewhere[$itemId] ?? 0) + $qty;
+                $prefCategoryCounts[$category][$chestId] = ($prefCategoryCounts[$category][$chestId] ?? 0) + 1;
+            } elseif ($chest->storageType->isReserveTarget()) {
+                $resStockElsewhere[$itemId] = ($resStockElsewhere[$itemId] ?? 0) + $qty;
+                $resCategoryCounts[$category][$chestId] = ($resCategoryCounts[$category][$chestId] ?? 0) + 1;
             }
         }
 
-        // Komplett leere bevorzugte Standardkisten einmalig nach Standort & Name (Natural Sort) sortieren
-        $emptyPreferredChests = [];
-        foreach ($preferredChests as $chest) {
-            if ($chest->usedSlots === 0 && $chest->totalUnits === 0 && $chest->freeSlots() > 0) {
-                $emptyPreferredChests[] = $chest;
-            }
-        }
-        usort(
-            $emptyPreferredChests,
-            static fn (Chest $a, Chest $b): int =>
-                strnatcasecmp($a->location ?? "\xFF", $b->location ?? "\xFF")
-                ?: strnatcasecmp($a->name, $b->name)
-        );
+        $emptyPreferredChests = $this->collectSortedEmptyChests($preferredChests);
+        $emptyReserveChests = $this->collectSortedEmptyChests($reserveChests);
 
         $planByItem = [];
 
@@ -164,227 +169,90 @@ final class PutawaySuggestionService
             $stackSize = max(1, $src['stackSize']);
             $sourceQty = max(1, $src['quantity']);
 
-            $maxStock = $maxStockByItem[$itemId] ?? null;
-            $regularBefore = $regularStockElsewhere[$itemId] ?? 0;
+            $stdMaxStock = $limitsByItem[$itemId]['standardMax'] ?? null;
+            $resMaxStock = $limitsByItem[$itemId]['reserveMax'] ?? null;
+            $stdBefore = $stdStockElsewhere[$itemId] ?? 0;
+            $resBefore = $resStockElsewhere[$itemId] ?? 0;
 
-            if ($maxStock !== null) {
-                $roomUntilMax = max(0, $maxStock - $regularBefore);
-                $regularToPlace = min($sourceQty, $roomUntilMax);
-                $disposalToPlace = $sourceQty - $regularToPlace;
+            // --- Stufe 1: Standardlager (0) immer zuerst ---
+            if ($stdMaxStock !== null) {
+                $roomStd = max(0, $stdMaxStock - $stdBefore);
+                $regularToPlace = min($sourceQty, $roomStd);
             } else {
                 $regularToPlace = $sourceQty;
-                $disposalToPlace = 0;
             }
+
+            $afterStdLimit = $sourceQty - $regularToPlace;
+
+            // --- Stufe 2: Nachschublager (4) für Überschuss oberhalb Standard-Max ---
+            $itemExistsInReserve = $resBefore > 0;
+            $reserveToPlace = 0;
+
+            if ($afterStdLimit > 0 && $reserveChests !== []) {
+                if ($resMaxStock !== null) {
+                    $roomRes = max(0, $resMaxStock - $resBefore);
+                    $reserveToPlace = min($afterStdLimit, $roomRes);
+                } elseif ($itemExistsInReserve) {
+                    $reserveToPlace = $afterStdLimit;
+                }
+            }
+
+            // --- Stufe 3: Vernichter (1) für verbleibenden Überschuss ---
+            $disposalToPlace = max(0, $afterStdLimit - $reserveToPlace);
 
             $suggestions = [];
             /** @var array<int, true> $usedChestIds */
             $usedChestIds = [];
 
-            // --- A) Reguläre Einlagerung bis max_stock (Prio 1 -> Prio 2 -> Prio 3) ---
+            // Stufe 1 allokieren
             $remainingRegular = $regularToPlace;
-            $regularCount = 0;
-
             if ($remainingRegular > 0) {
-                // Prio 1: Bevorzugte Kisten mit demselben Item und maxFitQty > 0
-                $prio1 = [];
-                foreach ($itemStockInChest[$itemId] ?? [] as $chestId => $targetQty) {
-                    $chest = $otherChests[$chestId];
-                    if (!$chest->storageType->isPreferredPutawayTarget()) {
-                        continue;
-                    }
-
-                    $maxFit = $this->calculateMaxFitQty($chest, $targetQty, $stackSize);
-                    if ($maxFit <= 0) {
-                        continue;
-                    }
-
-                    $prio1[] = [
-                        'chest'     => $chest,
-                        'targetQty' => $targetQty,
-                        'maxFit'    => $maxFit,
-                    ];
-                }
-
-                usort(
-                    $prio1,
-                    static fn (array $a, array $b): int =>
-                        ($b['targetQty'] <=> $a['targetQty'])
-                        ?: ($b['maxFit'] <=> $a['maxFit'])
-                        ?: strnatcasecmp($a['chest']->name, $b['chest']->name)
+                $allocatedStd = $this->allocateAcrossPool(
+                    itemId: $itemId,
+                    category: $category,
+                    stackSize: $stackSize,
+                    targetQtyToPlace: $remainingRegular,
+                    maxSuggestions: self::MAX_REGULAR_SUGGESTIONS,
+                    poolChests: $preferredChests,
+                    emptyPoolChests: $emptyPreferredChests,
+                    categoryCounts: $prefCategoryCounts,
+                    otherChests: $otherChests,
+                    itemStockInChest: $itemStockInChest,
+                    usedChestIds: $usedChestIds,
+                    allowEmptyFallback: true,
+                    forceMatchType: null
                 );
-
-                foreach ($prio1 as $cand) {
-                    if ($remainingRegular <= 0 || $regularCount >= self::MAX_REGULAR_SUGGESTIONS) {
-                        break;
-                    }
-                    $chest = $cand['chest'];
-                    $take = min($remainingRegular, $cand['maxFit']);
-                    $remainingRegular -= $take;
-                    $usedChestIds[$chest->id] = true;
-                    $regularCount++;
-
-                    $suggestions[] = $this->buildSuggestionRow(
-                        chest: $chest,
-                        matchType: 'same_item',
-                        targetCurrentQty: $cand['targetQty'],
-                        maxFitQty: $cand['maxFit'],
-                        defaultTransferQty: $take
-                    );
-                }
-
-                // Prio 1b: Geschwisterkisten derselben Namensgruppe (z. B. "Material 1-1..6-4"), auch wenn leer
-                if ($remainingRegular > 0 && $regularCount < self::MAX_REGULAR_SUGGESTIONS) {
-                    /** @var array<string, true> $siblingGroupKeys */
-                    $siblingGroupKeys = [];
-                    foreach (array_keys($itemStockInChest[$itemId] ?? []) as $existingChestId) {
-                        $existingChest = $otherChests[$existingChestId] ?? null;
-                        if ($existingChest === null || !$existingChest->storageType->isPreferredPutawayTarget()) {
-                            continue;
-                        }
-                        $prefix = $this->extractGroupPrefix($existingChest->name);
-                        if ($prefix !== '') {
-                            $locKey = mb_strtolower($existingChest->location ?? '', 'UTF-8');
-                            $siblingGroupKeys[$locKey . '|' . $prefix] = true;
-                        }
-                    }
-
-                    if ($siblingGroupKeys !== []) {
-                        $prio1b = [];
-                        foreach ($preferredChests as $candidateChest) {
-                            if (isset($usedChestIds[$candidateChest->id])) {
-                                continue;
-                            }
-
-                            $candPrefix = $this->extractGroupPrefix($candidateChest->name);
-                            $candLocKey = mb_strtolower($candidateChest->location ?? '', 'UTF-8');
-                            if (!isset($siblingGroupKeys[$candLocKey . '|' . $candPrefix])) {
-                                continue;
-                            }
-
-                            $targetQty = $itemStockInChest[$itemId][$candidateChest->id] ?? 0;
-                            $maxFit = $this->calculateMaxFitQty($candidateChest, $targetQty, $stackSize);
-                            if ($maxFit <= 0) {
-                                continue;
-                            }
-
-                            $prio1b[] = [
-                                'chest'     => $candidateChest,
-                                'targetQty' => $targetQty,
-                                'maxFit'    => $maxFit,
-                                'isEmpty'   => ($candidateChest->usedSlots === 0 && $candidateChest->totalUnits === 0) ? 0 : 1,
-                            ];
-                        }
-
-                        usort(
-                            $prio1b,
-                            static fn (array $a, array $b): int =>
-                                ($a['isEmpty'] <=> $b['isEmpty'])
-                                ?: strnatcasecmp($a['chest']->name, $b['chest']->name)
-                        );
-
-                        foreach ($prio1b as $cand) {
-                            if ($remainingRegular <= 0 || $regularCount >= self::MAX_REGULAR_SUGGESTIONS) {
-                                break;
-                            }
-                            $chest = $cand['chest'];
-                            $take = min($remainingRegular, $cand['maxFit']);
-                            $remainingRegular -= $take;
-                            $usedChestIds[$chest->id] = true;
-                            $regularCount++;
-
-                            $suggestions[] = $this->buildSuggestionRow(
-                                chest: $chest,
-                                matchType: 'same_group',
-                                targetCurrentQty: $cand['targetQty'],
-                                maxFitQty: $cand['maxFit'],
-                                defaultTransferQty: $take
-                            );
-                        }
-                    }
-                }
-
-                // Prio 2: Bevorzugte Kisten mit gleicher Kategorie und maxFitQty > 0
-                if ($remainingRegular > 0 && $regularCount < self::MAX_REGULAR_SUGGESTIONS) {
-                    $prio2 = [];
-                    foreach ($categoryChestCounts[$category] ?? [] as $chestId => $catPositions) {
-                        if (isset($usedChestIds[$chestId])) {
-                            continue;
-                        }
-                        $chest = $otherChests[$chestId];
-                        $targetQty = $itemStockInChest[$itemId][$chestId] ?? 0;
-                        $maxFit = $this->calculateMaxFitQty($chest, $targetQty, $stackSize);
-                        if ($maxFit <= 0) {
-                            continue;
-                        }
-
-                        $prio2[] = [
-                            'chest'        => $chest,
-                            'targetQty'    => $targetQty,
-                            'maxFit'       => $maxFit,
-                            'catPositions' => $catPositions,
-                        ];
-                    }
-
-                    usort(
-                        $prio2,
-                        static fn (array $a, array $b): int =>
-                            ($b['catPositions'] <=> $a['catPositions'])
-                            ?: ($b['maxFit'] <=> $a['maxFit'])
-                            ?: strnatcasecmp($a['chest']->name, $b['chest']->name)
-                    );
-
-                    foreach ($prio2 as $cand) {
-                        if ($remainingRegular <= 0 || $regularCount >= self::MAX_REGULAR_SUGGESTIONS) {
-                            break;
-                        }
-                        $chest = $cand['chest'];
-                        $take = min($remainingRegular, $cand['maxFit']);
-                        $remainingRegular -= $take;
-                        $usedChestIds[$chest->id] = true;
-                        $regularCount++;
-
-                        $suggestions[] = $this->buildSuggestionRow(
-                            chest: $chest,
-                            matchType: 'same_category',
-                            targetCurrentQty: $cand['targetQty'],
-                            maxFitQty: $cand['maxFit'],
-                            defaultTransferQty: $take
-                        );
-                    }
-                }
-
-                // Prio 3: Komplett leere aktive Standardkisten für verbleibende Restmenge
-                if ($remainingRegular > 0 && $regularCount < self::MAX_REGULAR_SUGGESTIONS) {
-                    foreach ($emptyPreferredChests as $emptyChest) {
-                        if ($remainingRegular <= 0 || $regularCount >= self::MAX_REGULAR_SUGGESTIONS) {
-                            break;
-                        }
-                        if (isset($usedChestIds[$emptyChest->id])) {
-                            continue;
-                        }
-
-                        $maxFit = $this->calculateMaxFitQty($emptyChest, 0, $stackSize);
-                        if ($maxFit <= 0) {
-                            continue;
-                        }
-
-                        $take = min($remainingRegular, $maxFit);
-                        $remainingRegular -= $take;
-                        $usedChestIds[$emptyChest->id] = true;
-                        $regularCount++;
-
-                        $suggestions[] = $this->buildSuggestionRow(
-                            chest: $emptyChest,
-                            matchType: 'empty_chest',
-                            targetCurrentQty: 0,
-                            maxFitQty: $maxFit,
-                            defaultTransferQty: $take
-                        );
-                    }
+                $remainingRegular = $allocatedStd['remaining'];
+                foreach ($allocatedStd['rows'] as $row) {
+                    $suggestions[] = $row;
                 }
             }
 
-            // --- B) Entsorgung für Überschussmengen > max_stock (`isDisposalTarget()`) ---
+            // Stufe 2 allokieren (Nachschublager: leere Nachschubkisten nur, wenn Reserve-Max gesetzt ist)
+            $remainingReserve = $reserveToPlace;
+            if ($remainingReserve > 0) {
+                $allocatedRes = $this->allocateAcrossPool(
+                    itemId: $itemId,
+                    category: $category,
+                    stackSize: $stackSize,
+                    targetQtyToPlace: $remainingReserve,
+                    maxSuggestions: self::MAX_RESERVE_SUGGESTIONS,
+                    poolChests: $reserveChests,
+                    emptyPoolChests: $emptyReserveChests,
+                    categoryCounts: $resCategoryCounts,
+                    otherChests: $otherChests,
+                    itemStockInChest: $itemStockInChest,
+                    usedChestIds: $usedChestIds,
+                    allowEmptyFallback: $resMaxStock !== null,
+                    forceMatchType: 'reserve'
+                );
+                $remainingReserve = $allocatedRes['remaining'];
+                foreach ($allocatedRes['rows'] as $row) {
+                    $suggestions[] = $row;
+                }
+            }
+
+            // Stufe 3 allokieren (Vernichter)
             $remainingDisposal = $disposalToPlace;
             $disposalCount = 0;
 
@@ -436,11 +304,15 @@ final class PutawaySuggestionService
             }
 
             $planByItem[$itemId] = [
-                'maxStock'            => $maxStock,
-                'regularStockBefore'  => $regularBefore,
+                'maxStock'            => $stdMaxStock,
+                'regularStockBefore'  => $stdBefore,
+                'reserveMaxStock'     => $resMaxStock,
+                'reserveStockBefore'  => $resBefore,
                 'regularToPlace'      => $regularToPlace,
+                'reserveToPlace'      => $reserveToPlace,
                 'disposalToPlace'     => $disposalToPlace,
                 'unplacedRegularQty'  => $remainingRegular,
+                'unplacedReserveQty'  => $remainingReserve,
                 'unplacedDisposalQty' => $remainingDisposal,
                 'suggestions'         => $suggestions,
             ];
@@ -466,12 +338,276 @@ final class PutawaySuggestionService
     }
 
     /**
-     * Lädt `max_stock` für alle angegebenen Item-IDs in einer einzigen Batch-Query.
+     * Verteilt eine Zielmenge nach Prio 1 (gleiches Item) -> Prio 1b (Kistengruppe)
+     * -> Prio 2 (gleiche Kategorie) -> Prio 3 (leere Kisten) auf einen Kisten-Pool.
+     *
+     * @param list<Chest>                      $poolChests
+     * @param list<Chest>                      $emptyPoolChests
+     * @param array<string, array<int, int>>   $categoryCounts
+     * @param array<int, Chest>                $otherChests
+     * @param array<int, array<int, int>>      $itemStockInChest
+     * @param array<int, true>                 $usedChestIds
+     * @param 'reserve'|null                   $forceMatchType
+     * @return array{remaining: int, rows: list<array<string, mixed>>}
+     */
+    private function allocateAcrossPool(
+        int $itemId,
+        string $category,
+        int $stackSize,
+        int $targetQtyToPlace,
+        int $maxSuggestions,
+        array $poolChests,
+        array $emptyPoolChests,
+        array $categoryCounts,
+        array $otherChests,
+        array $itemStockInChest,
+        array &$usedChestIds,
+        bool $allowEmptyFallback,
+        ?string $forceMatchType
+    ): array {
+        $remaining = $targetQtyToPlace;
+        $count = 0;
+        $rows = [];
+
+        /** @var array<int, Chest> $poolById */
+        $poolById = [];
+        foreach ($poolChests as $pChest) {
+            $poolById[$pChest->id] = $pChest;
+        }
+
+        // Prio 1: Kisten im Pool mit demselben Item
+        $prio1 = [];
+        foreach ($itemStockInChest[$itemId] ?? [] as $chestId => $targetQty) {
+            if (!isset($poolById[$chestId]) || isset($usedChestIds[$chestId])) {
+                continue;
+            }
+            $chest = $poolById[$chestId];
+            $maxFit = $this->calculateMaxFitQty($chest, $targetQty, $stackSize);
+            if ($maxFit <= 0) {
+                continue;
+            }
+
+            $prio1[] = [
+                'chest'     => $chest,
+                'targetQty' => $targetQty,
+                'maxFit'    => $maxFit,
+            ];
+        }
+
+        usort(
+            $prio1,
+            static fn (array $a, array $b): int =>
+                ($b['targetQty'] <=> $a['targetQty'])
+                ?: ($b['maxFit'] <=> $a['maxFit'])
+                ?: strnatcasecmp($a['chest']->name, $b['chest']->name)
+        );
+
+        foreach ($prio1 as $cand) {
+            if ($remaining <= 0 || $count >= $maxSuggestions) {
+                break;
+            }
+            $chest = $cand['chest'];
+            $take = min($remaining, $cand['maxFit']);
+            $remaining -= $take;
+            $usedChestIds[$chest->id] = true;
+            $count++;
+
+            $rows[] = $this->buildSuggestionRow(
+                chest: $chest,
+                matchType: $forceMatchType ?? 'same_item',
+                targetCurrentQty: $cand['targetQty'],
+                maxFitQty: $cand['maxFit'],
+                defaultTransferQty: $take
+            );
+        }
+
+        // Prio 1b: Geschwisterkisten derselben Namensgruppe im Pool
+        if ($remaining > 0 && $count < $maxSuggestions) {
+            /** @var array<string, true> $siblingGroupKeys */
+            $siblingGroupKeys = [];
+            foreach (array_keys($itemStockInChest[$itemId] ?? []) as $existingChestId) {
+                if (!isset($poolById[$existingChestId])) {
+                    continue;
+                }
+                $existingChest = $poolById[$existingChestId];
+                $prefix = $this->extractGroupPrefix($existingChest->name);
+                if ($prefix !== '') {
+                    $locKey = mb_strtolower($existingChest->location ?? '', 'UTF-8');
+                    $siblingGroupKeys[$locKey . '|' . $prefix] = true;
+                }
+            }
+
+            if ($siblingGroupKeys !== []) {
+                $prio1b = [];
+                foreach ($poolChests as $candidateChest) {
+                    if (isset($usedChestIds[$candidateChest->id])) {
+                        continue;
+                    }
+
+                    $candPrefix = $this->extractGroupPrefix($candidateChest->name);
+                    $candLocKey = mb_strtolower($candidateChest->location ?? '', 'UTF-8');
+                    if (!isset($siblingGroupKeys[$candLocKey . '|' . $candPrefix])) {
+                        continue;
+                    }
+
+                    $targetQty = $itemStockInChest[$itemId][$candidateChest->id] ?? 0;
+                    $maxFit = $this->calculateMaxFitQty($candidateChest, $targetQty, $stackSize);
+                    if ($maxFit <= 0) {
+                        continue;
+                    }
+
+                    $prio1b[] = [
+                        'chest'     => $candidateChest,
+                        'targetQty' => $targetQty,
+                        'maxFit'    => $maxFit,
+                        'isEmpty'   => ($candidateChest->usedSlots === 0 && $candidateChest->totalUnits === 0) ? 0 : 1,
+                    ];
+                }
+
+                usort(
+                    $prio1b,
+                    static fn (array $a, array $b): int =>
+                        ($a['isEmpty'] <=> $b['isEmpty'])
+                        ?: strnatcasecmp($a['chest']->name, $b['chest']->name)
+                );
+
+                foreach ($prio1b as $cand) {
+                    if ($remaining <= 0 || $count >= $maxSuggestions) {
+                        break;
+                    }
+                    $chest = $cand['chest'];
+                    $take = min($remaining, $cand['maxFit']);
+                    $remaining -= $take;
+                    $usedChestIds[$chest->id] = true;
+                    $count++;
+
+                    $rows[] = $this->buildSuggestionRow(
+                        chest: $chest,
+                        matchType: $forceMatchType ?? 'same_group',
+                        targetCurrentQty: $cand['targetQty'],
+                        maxFitQty: $cand['maxFit'],
+                        defaultTransferQty: $take
+                    );
+                }
+            }
+        }
+
+        // Prio 2: Kisten im Pool mit gleicher Kategorie
+        if ($remaining > 0 && $count < $maxSuggestions) {
+            $prio2 = [];
+            foreach ($categoryCounts[$category] ?? [] as $chestId => $catPositions) {
+                if (isset($usedChestIds[$chestId]) || !isset($poolById[$chestId])) {
+                    continue;
+                }
+                $chest = $poolById[$chestId];
+                $targetQty = $itemStockInChest[$itemId][$chestId] ?? 0;
+                $maxFit = $this->calculateMaxFitQty($chest, $targetQty, $stackSize);
+                if ($maxFit <= 0) {
+                    continue;
+                }
+
+                $prio2[] = [
+                    'chest'        => $chest,
+                    'targetQty'    => $targetQty,
+                    'maxFit'       => $maxFit,
+                    'catPositions' => $catPositions,
+                ];
+            }
+
+            usort(
+                $prio2,
+                static fn (array $a, array $b): int =>
+                    ($b['catPositions'] <=> $a['catPositions'])
+                    ?: ($b['maxFit'] <=> $a['maxFit'])
+                    ?: strnatcasecmp($a['chest']->name, $b['chest']->name)
+            );
+
+            foreach ($prio2 as $cand) {
+                if ($remaining <= 0 || $count >= $maxSuggestions) {
+                    break;
+                }
+                $chest = $cand['chest'];
+                $take = min($remaining, $cand['maxFit']);
+                $remaining -= $take;
+                $usedChestIds[$chest->id] = true;
+                $count++;
+
+                $rows[] = $this->buildSuggestionRow(
+                    chest: $chest,
+                    matchType: $forceMatchType ?? 'same_category',
+                    targetCurrentQty: $cand['targetQty'],
+                    maxFitQty: $cand['maxFit'],
+                    defaultTransferQty: $take
+                );
+            }
+        }
+
+        // Prio 3: Komplett leere aktive Kisten im Pool (nach Standort & Name sortiert)
+        if ($allowEmptyFallback && $remaining > 0 && $count < $maxSuggestions) {
+            foreach ($emptyPoolChests as $emptyChest) {
+                if ($remaining <= 0 || $count >= $maxSuggestions) {
+                    break;
+                }
+                if (isset($usedChestIds[$emptyChest->id])) {
+                    continue;
+                }
+
+                $maxFit = $this->calculateMaxFitQty($emptyChest, 0, $stackSize);
+                if ($maxFit <= 0) {
+                    continue;
+                }
+
+                $take = min($remaining, $maxFit);
+                $remaining -= $take;
+                $usedChestIds[$emptyChest->id] = true;
+                $count++;
+
+                $rows[] = $this->buildSuggestionRow(
+                    chest: $emptyChest,
+                    matchType: $forceMatchType ?? 'empty_chest',
+                    targetCurrentQty: 0,
+                    maxFitQty: $maxFit,
+                    defaultTransferQty: $take
+                );
+            }
+        }
+
+        return [
+            'remaining' => $remaining,
+            'rows'      => $rows,
+        ];
+    }
+
+    /**
+     * @param list<Chest> $chests
+     * @return list<Chest>
+     */
+    private function collectSortedEmptyChests(array $chests): array
+    {
+        $empty = [];
+        foreach ($chests as $chest) {
+            if ($chest->usedSlots === 0 && $chest->totalUnits === 0 && $chest->freeSlots() > 0) {
+                $empty[] = $chest;
+            }
+        }
+
+        usort(
+            $empty,
+            static fn (Chest $a, Chest $b): int =>
+                strnatcasecmp($a->location ?? "\xFF", $b->location ?? "\xFF")
+                ?: strnatcasecmp($a->name, $b->name)
+        );
+
+        return $empty;
+    }
+
+    /**
+     * Lädt `max_stock` für Standardlager (0) und Nachschublager (4) in je 1 Batch-Query.
      *
      * @param list<int> $itemIds
-     * @return array<int, ?int>
+     * @return array<int, array{standardMax: ?int, reserveMax: ?int}>
      */
-    private function loadItemMaxStocks(array $itemIds): array
+    private function loadItemMaxLimits(array $itemIds): array
     {
         $uniqueIds = array_values(array_unique(array_filter($itemIds, static fn (int $id): bool => $id > 0)));
         if ($uniqueIds === []) {
@@ -479,15 +615,37 @@ final class PutawaySuggestionService
         }
 
         $placeholders = implode(', ', array_fill(0, count($uniqueIds), '?'));
-        $rows = $this->db->fetchAll(
+        $map = [];
+
+        $itemRows = $this->db->fetchAll(
             'SELECT `id`, `max_stock` FROM `items` WHERE `id` IN (' . $placeholders . ')',
             $uniqueIds
         );
-
-        $map = [];
-        foreach ($rows as $row) {
+        foreach ($itemRows as $row) {
             $id = (int) $row['id'];
-            $map[$id] = $row['max_stock'] !== null ? max(0, (int) $row['max_stock']) : null;
+            $map[$id] = [
+                'standardMax' => $row['max_stock'] !== null ? max(0, (int) $row['max_stock']) : null,
+                'reserveMax'  => null,
+            ];
+        }
+
+        $limitRows = $this->db->fetchAll(
+            'SELECT `item_id`, `storage_type`, `max_stock`
+             FROM `item_storage_limits`
+             WHERE `item_id` IN (' . $placeholders . ')
+               AND `storage_type` IN (' . StandardStorageType::ID . ', ' . ReserveStorageType::ID . ')',
+            $uniqueIds
+        );
+        foreach ($limitRows as $row) {
+            $id = (int) $row['item_id'];
+            $typeId = (int) $row['storage_type'];
+            $maxVal = $row['max_stock'] !== null ? max(0, (int) $row['max_stock']) : null;
+
+            if ($typeId === StandardStorageType::ID && $maxVal !== null) {
+                $map[$id]['standardMax'] = $maxVal;
+            } elseif ($typeId === ReserveStorageType::ID) {
+                $map[$id]['reserveMax'] = $maxVal;
+            }
         }
 
         return $map;
@@ -504,14 +662,14 @@ final class PutawaySuggestionService
     }
 
     /**
-     * @param 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal' $matchType
+     * @param 'same_item'|'same_group'|'same_category'|'empty_chest'|'reserve'|'disposal' $matchType
      * @return array{
      *     chestId: int,
      *     chestName: string,
      *     chestLocation: ?string,
      *     storageTypeLabel: string,
      *     storageTypeBadge: string,
-     *     matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal',
+     *     matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'reserve'|'disposal',
      *     targetCurrentQty: int,
      *     maxFitQty: int,
      *     defaultTransferQty: int,

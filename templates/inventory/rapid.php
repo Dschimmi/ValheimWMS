@@ -41,9 +41,13 @@ declare(strict_types=1);
  * @var array<int, array{
  *     maxStock: ?int,
  *     regularStockBefore: int,
+ *     reserveMaxStock: ?int,
+ *     reserveStockBefore: int,
  *     regularToPlace: int,
+ *     reserveToPlace: int,
  *     disposalToPlace: int,
  *     unplacedRegularQty: int,
+ *     unplacedReserveQty: int,
  *     unplacedDisposalQty: int,
  *     suggestions: list<array{
  *         chestId: int,
@@ -51,7 +55,7 @@ declare(strict_types=1);
  *         chestLocation: ?string,
  *         storageTypeLabel: string,
  *         storageTypeBadge: string,
- *         matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'disposal',
+ *         matchType: 'same_item'|'same_group'|'same_category'|'empty_chest'|'reserve'|'disposal',
  *         targetCurrentQty: int,
  *         maxFitQty: int,
  *         defaultTransferQty: int,
@@ -600,9 +604,13 @@ $buildSkipUrl = static function (int $targetItemId) use ($buildRapidUrl, $skippe
                             $plan = $putawayPlans[$pItem['itemId']] ?? [
                                 'maxStock'            => null,
                                 'regularStockBefore'  => 0,
+                                'reserveMaxStock'     => null,
+                                'reserveStockBefore'  => 0,
                                 'regularToPlace'      => $pItem['quantity'],
+                                'reserveToPlace'      => 0,
                                 'disposalToPlace'     => 0,
                                 'unplacedRegularQty'  => $pItem['quantity'],
+                                'unplacedReserveQty'  => 0,
                                 'unplacedDisposalQty' => 0,
                                 'suggestions'         => [],
                             ];
@@ -624,8 +632,14 @@ $buildSkipUrl = static function (int $targetItemId) use ($buildRapidUrl, $skippe
                                         </span>
                                         <?php if ($plan['maxStock'] !== null): ?>
                                             <span class="badge badge--neutral">
-                                                Max: <?= $view->e(number_format($plan['maxStock'], 0, ',', '.')) ?>
-                                                (Regulär vorher: <?= $view->e(number_format($plan['regularStockBefore'], 0, ',', '.')) ?>)
+                                                Standard-Max: <?= $view->e(number_format($plan['maxStock'], 0, ',', '.')) ?>
+                                                (vorher: <?= $view->e(number_format($plan['regularStockBefore'], 0, ',', '.')) ?>)
+                                            </span>
+                                        <?php endif; ?>
+                                        <?php if ($plan['reserveMaxStock'] !== null): ?>
+                                            <span class="badge badge--neutral">
+                                                Nachschub-Max: <?= $view->e(number_format($plan['reserveMaxStock'], 0, ',', '.')) ?>
+                                                (vorher: <?= $view->e(number_format($plan['reserveStockBefore'], 0, ',', '.')) ?>)
                                             </span>
                                         <?php endif; ?>
                                     </div>
@@ -767,11 +781,16 @@ $buildSkipUrl = static function (int $targetItemId) use ($buildRapidUrl, $skippe
                                     </div>
                                 </form>
 
-                                <?php if ($plan['disposalToPlace'] > 0): ?>
+                                <?php if ($plan['reserveToPlace'] > 0 || $plan['disposalToPlace'] > 0): ?>
                                     <p class="form-help form-section-gap--xs">
-                                        <strong>Maximalbestand-Aufteilung:</strong>
-                                        Regulär bis Max: <strong><?= $view->e(number_format($plan['regularToPlace'], 0, ',', '.')) ?></strong> Stk.
-                                        · Überschuss für Vernichter: <strong><?= $view->e(number_format($plan['disposalToPlace'], 0, ',', '.')) ?></strong> Stk.
+                                        <strong>Aufteilung (Automatik):</strong>
+                                        Standardlager: <strong><?= $view->e(number_format($plan['regularToPlace'], 0, ',', '.')) ?></strong> Stk.
+                                        <?php if ($plan['reserveToPlace'] > 0): ?>
+                                            · Nachschublager: <strong><?= $view->e(number_format($plan['reserveToPlace'], 0, ',', '.')) ?></strong> Stk.
+                                        <?php endif; ?>
+                                        <?php if ($plan['disposalToPlace'] > 0): ?>
+                                            · Vernichter: <strong><?= $view->e(number_format($plan['disposalToPlace'], 0, ',', '.')) ?></strong> Stk.
+                                        <?php endif; ?>
                                     </p>
                                 <?php endif; ?>
 
@@ -784,6 +803,7 @@ $buildSkipUrl = static function (int $targetItemId) use ($buildRapidUrl, $skippe
                                                 'same_group'    => ['class' => 'badge--info',    'label' => 'Gleiche Kistengruppe'],
                                                 'same_category' => ['class' => 'badge--warning', 'label' => 'Gleiche Kategorie'],
                                                 'empty_chest'   => ['class' => 'badge--info',    'label' => 'Leere Kiste'],
+                                                'reserve'       => ['class' => 'badge--info',    'label' => $sug['storageTypeLabel']],
                                                 'disposal'      => ['class' => 'badge--warning', 'label' => $sug['storageTypeLabel'] . ' · Überschuss'],
                                             };
                                             $maxUiTransfer = min($pItem['quantity'], $sug['maxFitQty']);
@@ -874,6 +894,14 @@ $buildSkipUrl = static function (int $targetItemId) use ($buildRapidUrl, $skippe
                                         <?= $view->e(number_format($plan['unplacedRegularQty'], 0, ',', '.')) ?> Stk.
                                         konnten keinem regulären Lagerplatz automatisch zugewiesen werden – wähle unten eine
                                         andere Zielkiste oder lege direkt eine neue Kiste an.
+                                    </p>
+                                <?php endif; ?>
+
+                                <?php if ($plan['unplacedReserveQty'] > 0): ?>
+                                    <p class="form-help form-section-gap--xs text-muted">
+                                        <strong>Hinweis (Nachschublager):</strong>
+                                        <?= $view->e(number_format($plan['unplacedReserveQty'], 0, ',', '.')) ?> Stk.
+                                        konnten keinem Nachschublager automatisch zugewiesen werden – wähle unten manuell eine Zielkiste.
                                     </p>
                                 <?php endif; ?>
 

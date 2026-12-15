@@ -10,7 +10,8 @@ namespace ValheimWms\Model;
 final readonly class Item
 {
     /**
-     * @param list<array{chestId: int, chestName: string, quantity: int}> $locations
+     * @param list<array{chestId: int, chestName: string, quantity: int}>    $locations
+     * @param array<int, array{minStock: ?int, maxStock: ?int}>             $storageLimits
      */
     public function __construct(
         public int $id,
@@ -26,7 +27,8 @@ final readonly class Item
         public array $locations = [],
         public ?int $minStock = null,
         public ?int $maxStock = null,
-        public int $regularQty = 0
+        public int $regularQty = 0,
+        public array $storageLimits = []
     ) {
     }
 
@@ -85,7 +87,58 @@ final readonly class Item
             minStock: $this->minStock,
             maxStock: $this->maxStock,
             regularQty: $this->regularQty,
+            storageLimits: $this->storageLimits,
         );
+    }
+
+    /**
+     * Gibt eine neue Item-Instanz mit angehängten typbasierten Bestandsgrenzen zurück.
+     *
+     * @param array<int, array{minStock: ?int, maxStock: ?int}> $storageLimits
+     */
+    public function withStorageLimits(array $storageLimits): self
+    {
+        return new self(
+            id: $this->id,
+            name: $this->name,
+            category: $this->category,
+            stackSize: $this->stackSize,
+            notes: $this->notes,
+            isActive: $this->isActive,
+            createdAt: $this->createdAt,
+            updatedAt: $this->updatedAt,
+            totalQty: $this->totalQty,
+            chestCount: $this->chestCount,
+            locations: $this->locations,
+            minStock: $this->minStock,
+            maxStock: $this->maxStock,
+            regularQty: $this->regularQty,
+            storageLimits: $storageLimits,
+        );
+    }
+
+    /**
+     * Liefert die gepflegten Min-/Max-Grenzen für einen bestimmten `storage_type`.
+     *
+     * @return array{minStock: ?int, maxStock: ?int}
+     */
+    public function limitForStorageType(int $storageTypeId): array
+    {
+        if (isset($this->storageLimits[$storageTypeId])) {
+            return $this->storageLimits[$storageTypeId];
+        }
+
+        if ($storageTypeId === 0) {
+            return [
+                'minStock' => $this->minStock,
+                'maxStock' => $this->maxStock,
+            ];
+        }
+
+        return [
+            'minStock' => null,
+            'maxStock' => null,
+        ];
     }
 
     /**

@@ -8,6 +8,8 @@ use ValheimWms\Core\Session;
 use ValheimWms\Core\View;
 use ValheimWms\Model\Item;
 use ValheimWms\Model\ItemCategory;
+use ValheimWms\Model\StorageType\StandardStorageType;
+use ValheimWms\Model\StorageType\StorageTypeRegistry;
 use ValheimWms\Repository\BookingRepository;
 use ValheimWms\Repository\ItemRepository;
 use ValheimWms\Service\SmartSearchService;
@@ -159,10 +161,13 @@ final class ItemController
             isEdit: false,
             item: null,
             formData: [
-                'name'       => '',
-                'category'   => ItemCategory::ROHSTOFF->value,
-                'stack_size' => '',
-                'notes'      => '',
+                'name'           => '',
+                'category'       => ItemCategory::ROHSTOFF->value,
+                'stack_size'     => '',
+                'min_stock'      => '',
+                'max_stock'      => '',
+                'storage_limits' => $this->buildDefaultStorageLimitsFormData(),
+                'notes'          => '',
             ],
             errors: [],
             statusCode: 200
@@ -205,7 +210,8 @@ final class ItemController
             stackSize: $data['stackSize'],
             notes: $data['notes'],
             minStock: $data['minStock'],
-            maxStock: $data['maxStock']
+            maxStock: $data['maxStock'],
+            storageLimits: $data['storageLimits']
         );
 
         $this->session->setFlash(
@@ -242,12 +248,13 @@ final class ItemController
             isEdit: true,
             item: $item,
             formData: [
-                'name'       => $item->name,
-                'category'   => $item->category->value,
-                'stack_size' => (string) $item->stackSize,
-                'min_stock'  => $item->minStock !== null ? (string) $item->minStock : '',
-                'max_stock'  => $item->maxStock !== null ? (string) $item->maxStock : '',
-                'notes'      => $item->notes ?? '',
+                'name'           => $item->name,
+                'category'       => $item->category->value,
+                'stack_size'     => (string) $item->stackSize,
+                'min_stock'      => $item->minStock !== null ? (string) $item->minStock : '',
+                'max_stock'      => $item->maxStock !== null ? (string) $item->maxStock : '',
+                'storage_limits' => $this->buildStorageLimitsFormDataFromItem($item),
+                'notes'          => $item->notes ?? '',
             ],
             errors: [],
             statusCode: 200
@@ -303,7 +310,8 @@ final class ItemController
             notes: $data['notes'],
             minStock: $data['minStock'],
             maxStock: $data['maxStock'],
-            updateStockLimits: true
+            updateStockLimits: true,
+            storageLimits: $data['storageLimits']
         );
 
         $this->session->setFlash(
@@ -448,6 +456,7 @@ final class ItemController
      *         stack_size: string,
      *         min_stock: string,
      *         max_stock: string,
+     *         storage_limits: array<int, array{min_stock: string, max_stock: string}>,
      *         notes: string
      *     },
      *     errors: array<string, string>,
@@ -457,19 +466,43 @@ final class ItemController
      *         stackSize: int,
      *         minStock: ?int,
      *         maxStock: ?int,
+     *         storageLimits: array<int, array{minStock: ?int, maxStock: ?int}>,
      *         notes: ?string
      *     }|null
      * }
      */
     private function validateFormInput(array $post, ?int $excludeId): array
     {
+        $storageLimitsForm = $this->buildDefaultStorageLimitsFormData();
+        $hasMatrixLimits = isset($post['storage_limits']) && is_array($post['storage_limits']);
+
+        if ($hasMatrixLimits) {
+            foreach (StorageTypeRegistry::limitConfigurableTypes() as $storageType) {
+                $typeId = $storageType->id();
+                $rawPair = $post['storage_limits'][$typeId] ?? [];
+                if (is_array($rawPair)) {
+                    $storageLimitsForm[$typeId] = [
+                        'min_stock' => trim((string) ($rawPair['min_stock'] ?? '')),
+                        'max_stock' => trim((string) ($rawPair['max_stock'] ?? '')),
+                    ];
+                }
+            }
+        } else {
+            // Kompatibel zu Inline-Quick-Create (flache Felder min_stock / max_stock)
+            $storageLimitsForm[StandardStorageType::ID] = [
+                'min_stock' => trim((string) ($post['min_stock'] ?? '')),
+                'max_stock' => trim((string) ($post['max_stock'] ?? '')),
+            ];
+        }
+
         $formData = [
-            'name'       => trim((string) ($post['name'] ?? '')),
-            'category'   => trim((string) ($post['category'] ?? ItemCategory::ROHSTOFF->value)),
-            'stack_size' => trim((string) ($post['stack_size'] ?? '')),
-            'min_stock'  => trim((string) ($post['min_stock'] ?? '')),
-            'max_stock'  => trim((string) ($post['max_stock'] ?? '')),
-            'notes'      => trim((string) ($post['notes'] ?? '')),
+            'name'           => trim((string) ($post['name'] ?? '')),
+            'category'       => trim((string) ($post['category'] ?? ItemCategory::ROHSTOFF->value)),
+            'stack_size'     => trim((string) ($post['stack_size'] ?? '')),
+            'min_stock'      => $storageLimitsForm[StandardStorageType::ID]['min_stock'] ?? '',
+            'max_stock'      => $storageLimitsForm[StandardStorageType::ID]['max_stock'] ?? '',
+            'storage_limits' => $storageLimitsForm,
+            'notes'          => trim((string) ($post['notes'] ?? '')),
         ];
 
         $errors = [];
@@ -503,37 +536,57 @@ final class ItemController
             }
         }
 
-        $minStock = null;
-        if ($formData['min_stock'] !== '') {
-            if (!ctype_digit($formData['min_stock'])) {
-                $errors['min_stock'] = 'Der Mindestbestand muss eine ganze Zahl ab 0 sein (oder leer).';
-            } else {
-                $parsedMin = (int) $formData['min_stock'];
-                if ($parsedMin > 1_000_000_000) {
-                    $errors['min_stock'] = 'Der Mindestbestand darf maximal 1.000.000.000 betragen.';
+        /** @var array<int, array{minStock: ?int, maxStock: ?int}> $validatedLimits */
+        $validatedLimits = [];
+
+        foreach (StorageTypeRegistry::limitConfigurableTypes() as $storageType) {
+            $typeId = $storageType->id();
+            $rawMin = $storageLimitsForm[$typeId]['min_stock'] ?? '';
+            $rawMax = $storageLimitsForm[$typeId]['max_stock'] ?? '';
+
+            $minErrKey = $hasMatrixLimits ? 'min_stock_' . $typeId : 'min_stock';
+            $maxErrKey = $hasMatrixLimits ? 'max_stock_' . $typeId : 'max_stock';
+
+            $minVal = null;
+            if ($rawMin !== '') {
+                if (!ctype_digit($rawMin)) {
+                    $errors[$minErrKey] = 'Der Mindestbestand muss eine ganze Zahl ab 0 sein (oder leer).';
                 } else {
-                    $minStock = $parsedMin;
+                    $parsedMin = (int) $rawMin;
+                    if ($parsedMin > 1_000_000_000) {
+                        $errors[$minErrKey] = 'Der Mindestbestand darf maximal 1.000.000.000 betragen.';
+                    } else {
+                        $minVal = $parsedMin;
+                    }
                 }
             }
-        }
 
-        $maxStock = null;
-        if ($formData['max_stock'] !== '') {
-            if (!ctype_digit($formData['max_stock'])) {
-                $errors['max_stock'] = 'Der Maximalbestand muss eine ganze Zahl ab 0 sein (oder leer).';
-            } else {
-                $parsedMax = (int) $formData['max_stock'];
-                if ($parsedMax > 1_000_000_000) {
-                    $errors['max_stock'] = 'Der Maximalbestand darf maximal 1.000.000.000 betragen.';
+            $maxVal = null;
+            if ($rawMax !== '') {
+                if (!ctype_digit($rawMax)) {
+                    $errors[$maxErrKey] = 'Der Maximalbestand muss eine ganze Zahl ab 0 sein (oder leer).';
                 } else {
-                    $maxStock = $parsedMax;
+                    $parsedMax = (int) $rawMax;
+                    if ($parsedMax > 1_000_000_000) {
+                        $errors[$maxErrKey] = 'Der Maximalbestand darf maximal 1.000.000.000 betragen.';
+                    } else {
+                        $maxVal = $parsedMax;
+                    }
                 }
             }
+
+            if ($minVal !== null && $maxVal !== null && $maxVal < $minVal) {
+                $errors[$maxErrKey] = 'Der Maximalbestand darf nicht kleiner als der Mindestbestand sein.';
+            }
+
+            $validatedLimits[$typeId] = [
+                'minStock' => $minVal,
+                'maxStock' => $maxVal,
+            ];
         }
 
-        if ($minStock !== null && $maxStock !== null && $maxStock < $minStock) {
-            $errors['max_stock'] = 'Der Maximalbestand darf nicht kleiner als der Mindestbestand sein.';
-        }
+        $minStock = $validatedLimits[StandardStorageType::ID]['minStock'] ?? null;
+        $maxStock = $validatedLimits[StandardStorageType::ID]['maxStock'] ?? null;
 
         if ($formData['notes'] !== '' && mb_strlen($formData['notes'], 'UTF-8') > 255) {
             $errors['notes'] = 'Die Notiz darf maximal 255 Zeichen lang sein.';
@@ -551,14 +604,49 @@ final class ItemController
             'formData'  => $formData,
             'errors'    => [],
             'validated' => [
-                'name'      => $formData['name'],
-                'category'  => $category,
-                'stackSize' => $stackSize,
-                'minStock'  => $minStock,
-                'maxStock'  => $maxStock,
-                'notes'     => $formData['notes'] !== '' ? $formData['notes'] : null,
+                'name'          => $formData['name'],
+                'category'      => $category,
+                'stackSize'     => $stackSize,
+                'minStock'      => $minStock,
+                'maxStock'      => $maxStock,
+                'storageLimits' => $validatedLimits,
+                'notes'         => $formData['notes'] !== '' ? $formData['notes'] : null,
             ],
         ];
+    }
+
+    /**
+     * @return array<int, array{min_stock: string, max_stock: string}>
+     */
+    private function buildDefaultStorageLimitsFormData(): array
+    {
+        $map = [];
+        foreach (StorageTypeRegistry::limitConfigurableTypes() as $storageType) {
+            $map[$storageType->id()] = [
+                'min_stock' => '',
+                'max_stock' => '',
+            ];
+        }
+
+        return $map;
+    }
+
+    /**
+     * @return array<int, array{min_stock: string, max_stock: string}>
+     */
+    private function buildStorageLimitsFormDataFromItem(Item $item): array
+    {
+        $map = [];
+        foreach (StorageTypeRegistry::limitConfigurableTypes() as $storageType) {
+            $typeId = $storageType->id();
+            $pair = $item->limitForStorageType($typeId);
+            $map[$typeId] = [
+                'min_stock' => $pair['minStock'] !== null ? (string) $pair['minStock'] : '',
+                'max_stock' => $pair['maxStock'] !== null ? (string) $pair['maxStock'] : '',
+            ];
+        }
+
+        return $map;
     }
 
     /**
@@ -570,6 +658,7 @@ final class ItemController
      *     stack_size: string,
      *     min_stock: string,
      *     max_stock: string,
+     *     storage_limits: array<int, array{min_stock: string, max_stock: string}>,
      *     notes: string
      * } $formData
      * @param array<string, string> $errors
@@ -582,14 +671,15 @@ final class ItemController
         int $statusCode
     ): void {
         $this->view->renderResponse('items/form', [
-            'pageTitle'       => $isEdit ? 'Item bearbeiten' : 'Neues Item',
-            'flash'           => $this->session->consumeFlash(),
-            'csrfToken'       => $this->session->getCsrfToken(),
-            'isEdit'          => $isEdit,
-            'item'            => $item,
-            'formData'        => $formData,
-            'errors'          => $errors,
-            'categoryOptions' => ItemCategory::options(),
+            'pageTitle'         => $isEdit ? 'Item bearbeiten' : 'Neues Item',
+            'flash'             => $this->session->consumeFlash(),
+            'csrfToken'         => $this->session->getCsrfToken(),
+            'isEdit'            => $isEdit,
+            'item'              => $item,
+            'formData'          => $formData,
+            'errors'            => $errors,
+            'categoryOptions'   => ItemCategory::options(),
+            'limitStorageTypes' => StorageTypeRegistry::limitConfigurableTypes(),
         ], $statusCode);
     }
 

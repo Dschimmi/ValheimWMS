@@ -55,4 +55,9 @@ final class StandardStorageType extends AbstractStorageType
     {
         return true;
     }
+
+    public function supportsStockLimits(): bool
+    {
+        return true;
+    }
 }
